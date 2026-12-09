@@ -18,6 +18,9 @@ type Tx = {
   status: string;
 };
 
+type PeriodKey = 'week' | 'month' | '30d' | 'all';
+type WalletFilter = 'all' | 'upi' | 'bank' | 'cash';
+
 const CATEGORIES = [
   'Food & Groceries',
   'Dining',
@@ -31,20 +34,139 @@ const CATEGORIES = [
   'Other',
 ];
 
-const CATEGORY_COLORS: Record<string, string> = {
-  'Food & Groceries': '#16a34a',
-  Dining: '#ea580c',
-  Transport: '#2563eb',
-  Fuel: '#dc2626',
-  Shopping: '#9333ea',
-  Bills: '#0891b2',
-  Medical: '#e11d48',
-  Entertainment: '#d97706',
-  Transfers: '#4f46e5',
-  Other: '#64748b',
+const CATEGORY_META: Record<string, { color: string; bg: string }> = {
+  'Food & Groceries': { color: '#12C48B', bg: 'rgba(18, 196, 139, 0.14)' },
+  Dining: { color: '#FF7A45', bg: 'rgba(255, 122, 69, 0.14)' },
+  Transport: { color: '#3B82F6', bg: 'rgba(59, 130, 246, 0.14)' },
+  Fuel: { color: '#EF4444', bg: 'rgba(239, 68, 68, 0.14)' },
+  Shopping: { color: '#A855F7', bg: 'rgba(168, 85, 247, 0.14)' },
+  Bills: { color: '#06B6D4', bg: 'rgba(6, 182, 212, 0.14)' },
+  Medical: { color: '#EC4899', bg: 'rgba(236, 72, 153, 0.14)' },
+  Entertainment: { color: '#F59E0B', bg: 'rgba(245, 158, 11, 0.14)' },
+  Transfers: { color: '#6366F1', bg: 'rgba(99, 102, 241, 0.14)' },
+  Other: { color: '#64748B', bg: 'rgba(100, 116, 139, 0.14)' },
 };
 
 const db = supabaseBrowser();
+
+function formatInr(val: number, maxDecimals = 0): string {
+  return `₹${val.toLocaleString('en-IN', { maximumFractionDigits: maxDecimals })}`;
+}
+
+function getWalletBucket(tx: Tx): WalletFilter {
+  const method = (tx.payment_method || '').toLowerCase();
+  const src = (tx.source || '').toLowerCase();
+  if (src === 'cash' || src === 'manual' || method === 'cash') return 'cash';
+  if (method === 'upi' || src === 'notification') return 'upi';
+  return 'bank';
+}
+
+function formatDayHeading(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const todayKey = now.toDateString();
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === todayKey) return 'Today';
+  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function CategoryGlyph({ category }: { category: string }) {
+  const props = {
+    width: 18,
+    height: 18,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  };
+  switch (category) {
+    case 'Food & Groceries':
+      return (
+        <svg {...props}>
+          <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <path d="M16 10a4 4 0 0 1-8 0" />
+        </svg>
+      );
+    case 'Dining':
+      return (
+        <svg {...props}>
+          <path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2" />
+          <path d="M7 2v20" />
+          <path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7" />
+        </svg>
+      );
+    case 'Transport':
+      return (
+        <svg {...props}>
+          <path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2" />
+          <circle cx="7" cy="17" r="2" />
+          <circle cx="17" cy="17" r="2" />
+        </svg>
+      );
+    case 'Fuel':
+      return (
+        <svg {...props}>
+          <path d="M3 22V4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v18" />
+          <path d="M13 10h4a2 2 0 0 1 2 2v6a2 2 0 0 0 2 2h0" />
+          <line x1="6" y1="7" x2="10" y2="7" />
+        </svg>
+      );
+    case 'Shopping':
+      return (
+        <svg {...props}>
+          <circle cx="9" cy="21" r="1" />
+          <circle cx="20" cy="21" r="1" />
+          <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+        </svg>
+      );
+    case 'Bills':
+      return (
+        <svg {...props}>
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+      );
+    case 'Medical':
+      return (
+        <svg {...props}>
+          <path d="M12 6v12" />
+          <path d="M6 12h12" />
+          <rect x="3" y="3" width="18" height="18" rx="4" />
+        </svg>
+      );
+    case 'Entertainment':
+      return (
+        <svg {...props}>
+          <polygon points="5 3 19 12 5 21 5 3" />
+        </svg>
+      );
+    case 'Transfers':
+      return (
+        <svg {...props}>
+          <polyline points="17 1 21 5 17 9" />
+          <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+          <polyline points="7 23 3 19 7 15" />
+          <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="9" />
+          <line x1="12" y1="8" x2="12" y2="12" />
+          <line x1="12" y1="16" x2="12.01" y2="16" />
+        </svg>
+      );
+  }
+}
 
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
@@ -54,15 +176,19 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
+  const [dark, setDark] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [amount, setAmount] = useState('');
   const [merchant, setMerchant] = useState('');
   const [category, setCategory] = useState('Other');
   const [note, setNote] = useState('');
 
-  const [period, setPeriod] = useState<'month' | '30d' | 'week' | 'all'>('month');
+  const [period, setPeriod] = useState<PeriodKey>('month');
+  const [wallet, setWallet] = useState<WalletFilter>('all');
   const [filterCategory, setFilterCategory] = useState('All');
   const [onlyReview, setOnlyReview] = useState(false);
   const [search, setSearch] = useState('');
+  const [hoveredCat, setHoveredCat] = useState<string | null>(null);
 
   useEffect(() => {
     db.auth.getSession().then(({ data }) => setSession(data.session));
@@ -105,29 +231,100 @@ export default function Home() {
       : rows.filter((r) => new Date(r.occurred_at).getTime() >= cutoff);
   }, [rows, period]);
 
-  const total = useMemo(
-    () => periodRows.reduce((s, r) => s + Number(r.amount), 0),
-    [periodRows]
+  const walletTotals = useMemo(() => {
+    let all = 0;
+    let upi = 0;
+    let bank = 0;
+    let cash = 0;
+    let upiCount = 0;
+    let bankCount = 0;
+    let cashCount = 0;
+    for (const r of periodRows) {
+      const amt = Number(r.amount);
+      all += amt;
+      const b = getWalletBucket(r);
+      if (b === 'upi') {
+        upi += amt;
+        upiCount++;
+      } else if (b === 'cash') {
+        cash += amt;
+        cashCount++;
+      } else {
+        bank += amt;
+        bankCount++;
+      }
+    }
+    return {
+      all,
+      upi,
+      bank,
+      cash,
+      allCount: periodRows.length,
+      upiCount,
+      bankCount,
+      cashCount,
+    };
+  }, [periodRows]);
+
+  const walletRows = useMemo(() => {
+    if (wallet === 'all') return periodRows;
+    return periodRows.filter((r) => getWalletBucket(r) === wallet);
+  }, [periodRows, wallet]);
+
+  const totalSpent = useMemo(
+    () => walletRows.reduce((s, r) => s + Number(r.amount), 0),
+    [walletRows]
   );
 
   const categorySummary = useMemo(() => {
     const map = new Map<string, { total: number; count: number }>();
-    for (const r of periodRows) {
+    for (const r of walletRows) {
       const cur = map.get(r.category) || { total: 0, count: 0 };
       cur.total += Number(r.amount);
       cur.count += 1;
       map.set(r.category, cur);
     }
     return Array.from(map.entries())
-      .map(([cat, stats]) => ({ category: cat, ...stats }))
+      .map(([cat, stats]) => ({
+        category: cat,
+        total: stats.total,
+        count: stats.count,
+        pct: totalSpent > 0 ? (stats.total / totalSpent) * 100 : 0,
+      }))
       .sort((a, b) => b.total - a.total);
-  }, [periodRows]);
+  }, [walletRows, totalSpent]);
+
+  const dailyBars = useMemo(() => {
+    const map = new Map<string, number>();
+    const days: { key: string; label: string; total: number }[] = [];
+    const now = new Date();
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(now.getDate() - i);
+      const key = d.toDateString();
+      const label = d.toLocaleDateString('en-IN', { weekday: 'short' });
+      map.set(key, 0);
+      days.push({ key, label, total: 0 });
+    }
+    for (const r of walletRows) {
+      const key = new Date(r.occurred_at).toDateString();
+      if (map.has(key)) {
+        map.set(key, (map.get(key) || 0) + Number(r.amount));
+      }
+    }
+    return days.map((d) => ({ ...d, total: map.get(d.key) || 0 }));
+  }, [walletRows]);
+
+  const maxDaily = useMemo(
+    () => Math.max(1, ...dailyBars.map((d) => d.total)),
+    [dailyBars]
+  );
 
   const topMerchants = useMemo(() => {
-    const map = new Map<string, { total: number; count: number }>();
-    for (const r of periodRows) {
+    const map = new Map<string, { total: number; count: number; category: string }>();
+    for (const r of walletRows) {
       const name = (r.merchant || 'Payment').trim();
-      const cur = map.get(name) || { total: 0, count: 0 };
+      const cur = map.get(name) || { total: 0, count: 0, category: r.category };
       cur.total += Number(r.amount);
       cur.count += 1;
       map.set(name, cur);
@@ -136,11 +333,11 @@ export default function Home() {
       .map(([name, stats]) => ({ name, ...stats }))
       .sort((a, b) => b.total - a.total)
       .slice(0, 5);
-  }, [periodRows]);
+  }, [walletRows]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return periodRows.filter((r) => {
+    return walletRows.filter((r) => {
       if (filterCategory !== 'All' && r.category !== filterCategory) return false;
       if (onlyReview && r.status !== 'needs_review') return false;
       if (q) {
@@ -149,7 +346,46 @@ export default function Home() {
       }
       return true;
     });
-  }, [periodRows, filterCategory, onlyReview, search]);
+  }, [walletRows, filterCategory, onlyReview, search]);
+
+  const groupedByDay = useMemo(() => {
+    const groups = new Map<string, { heading: string; total: number; items: Tx[] }>();
+    for (const tx of filteredRows) {
+      const dayKey = new Date(tx.occurred_at).toDateString();
+      const existing = groups.get(dayKey) || {
+        heading: formatDayHeading(tx.occurred_at),
+        total: 0,
+        items: [],
+      };
+      existing.total += Number(tx.amount);
+      existing.items.push(tx);
+      groups.set(dayKey, existing);
+    }
+    return Array.from(groups.entries()).map(([key, g]) => ({ key, ...g }));
+  }, [filteredRows]);
+
+  const donutSegments = useMemo(() => {
+    const radius = 72;
+    const circumference = 2 * Math.PI * radius;
+    let offset = 0;
+    return categorySummary.map((item) => {
+      const len = totalSpent > 0 ? (item.total / totalSpent) * circumference : 0;
+      const seg = {
+        ...item,
+        color: (CATEGORY_META[item.category] || CATEGORY_META.Other).color,
+        dashArray: `${Math.max(0, len - 2)} ${circumference}`,
+        dashOffset: -offset,
+      };
+      offset += len;
+      return seg;
+    });
+  }, [categorySummary, totalSpent]);
+
+  const activeCategoryData = useMemo(() => {
+    const target = hoveredCat || (filterCategory !== 'All' ? filterCategory : null);
+    if (!target) return null;
+    return categorySummary.find((c) => c.category === target) || null;
+  }, [hoveredCat, filterCategory, categorySummary]);
 
   async function auth(kind: 'signIn' | 'signUp') {
     setBusy(true);
@@ -168,7 +404,7 @@ export default function Home() {
       );
   }
 
-  async function add(e: React.FormEvent) {
+  async function addExpense(e: React.FormEvent) {
     e.preventDefault();
     if (!session) return;
     setBusy(true);
@@ -177,6 +413,8 @@ export default function Home() {
       merchant: merchant || 'Cash expense',
       category,
       source: 'manual',
+      payment_method: 'Cash',
+      app_name: 'Cash',
       note: note || null,
       status: 'confirmed',
       occurred_at: new Date().toISOString(),
@@ -188,6 +426,8 @@ export default function Home() {
       setAmount('');
       setMerchant('');
       setNote('');
+      setCategory('Other');
+      setShowAddModal(false);
       setMessage('Expense saved.');
       load();
     }
@@ -214,7 +454,7 @@ export default function Home() {
     load();
   }
 
-  async function remove(id: string) {
+  async function removeTx(id: string) {
     const { error } = await db.from('transactions').delete().eq('id', id);
     if (error) setMessage(error.message);
     else load();
@@ -222,325 +462,602 @@ export default function Home() {
 
   if (!session) {
     return (
-      <main className="auth">
-        <section className="panel">
-          <div className="eyebrow">PERSONAL FINANCE</div>
-          <h1>Expense Tracker</h1>
-          <p className="muted">
-            Sign in or create an account to sync expenses across your Android app and web dashboard.
-          </p>
-          <label>
-            Email
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
-            />
-          </label>
-          <div className="actions">
-            <button disabled={busy} onClick={() => auth('signIn')}>
-              Sign in
-            </button>
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => auth('signUp')}
-            >
-              Create account
-            </button>
-          </div>
-          {message && <p className="notice">{message}</p>}
-        </section>
-      </main>
+      <div className={dark ? 'appRoot dark' : 'appRoot'}>
+        <main className="authShell">
+          <section className="authCard">
+            <div className="brandRow">
+              <div className="brandMark">₹</div>
+              <div>
+                <div className="brandTitle">SpendFlow</div>
+                <div className="brandSub">Automatic UPI &amp; Expense Tracker</div>
+              </div>
+            </div>
+            <h1>Welcome back</h1>
+            <p className="mutedText">
+              Track GPay, PhonePe, Paytm &amp; bank payments automatically across Android and Web.
+            </p>
+            <label className="field">
+              <span>Email</span>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+              />
+            </label>
+            <label className="field">
+              <span>Password</span>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+              />
+            </label>
+            <div className="authActions">
+              <button className="btnPrimary" disabled={busy} onClick={() => auth('signIn')}>
+                Sign in
+              </button>
+              <button className="btnGhost" disabled={busy} onClick={() => auth('signUp')}>
+                Create account
+              </button>
+            </div>
+            {message && <p className="bannerMsg">{message}</p>}
+          </section>
+        </main>
+      </div>
     );
   }
 
-  const reviewCount = periodRows.filter((r) => r.status === 'needs_review').length;
+  const reviewCount = walletRows.filter((r) => r.status === 'needs_review').length;
 
   return (
-    <main className="wrap">
-      <header>
-        <div>
-          <div className="eyebrow">YOUR MONEY, IN ONE PLACE</div>
-          <h1>Expense overview</h1>
-        </div>
-        <div className="headerActions">
-          <select
-            className="periodSelect"
-            value={period}
-            onChange={(e) => setPeriod(e.target.value as 'month' | '30d' | 'week' | 'all')}
-          >
-            <option value="month">This Month</option>
-            <option value="week">This Week</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="all">All Time</option>
-          </select>
-          <button className="secondary" onClick={() => db.auth.signOut()}>
-            Sign out
-          </button>
-        </div>
-      </header>
-
-      <section className="stats">
-        <article>
-          <span>Total spent</span>
-          <strong>
-            ₹{total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-          </strong>
-          <small>{periodRows.length} transactions in selected period</small>
-        </article>
-        <article>
-          <span>Top category</span>
-          <strong>{categorySummary[0]?.category || '—'}</strong>
-          <small>
-            {categorySummary[0]
-              ? `₹${categorySummary[0].total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
-              : 'No data yet'}
-          </small>
-        </article>
-        <article>
-          <span>Needs review</span>
-          <strong>{reviewCount}</strong>
-          <small>
-            {reviewCount > 0
-              ? 'Assign category in the table below'
-              : 'All expenses categorized'}
-          </small>
-        </article>
-      </section>
-
-      <section className="gridTwo">
-        <div className="panel">
-          <h2>Where you spent it</h2>
-          {categorySummary.length === 0 ? (
-            <p className="muted">No spending recorded in this period.</p>
-          ) : (
-            <div className="breakdownList">
-              {categorySummary.map((item) => {
-                const pct = total > 0 ? Math.round((item.total / total) * 100) : 0;
-                const color = CATEGORY_COLORS[item.category] || '#64748b';
-                return (
-                  <button
-                    type="button"
-                    key={item.category}
-                    className={`breakdownItem ${filterCategory === item.category ? 'active' : ''}`}
-                    onClick={() =>
-                      setFilterCategory(
-                        filterCategory === item.category ? 'All' : item.category
-                      )
-                    }
-                  >
-                    <div className="breakdownTop">
-                      <span>
-                        <i className="dot" style={{ background: color }} />
-                        <strong>{item.category}</strong> ({item.count})
-                      </span>
-                      <span>
-                        ₹{item.total.toLocaleString('en-IN', { maximumFractionDigits: 0 })} · {pct}%
-                      </span>
-                    </div>
-                    <div className="barTrack">
-                      <div
-                        className="barFill"
-                        style={{ width: `${pct}%`, background: color }}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
+    <div className={dark ? 'appRoot dark' : 'appRoot'}>
+      <nav className="topNav">
+        <div className="topNavInner">
+          <div className="brandRow">
+            <div className="brandMark">₹</div>
+            <div>
+              <div className="brandTitle">SpendFlow</div>
+              <div className="brandSub">Smart UPI &amp; Expense Overview</div>
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="panel">
-          <h2>Top merchants</h2>
-          {topMerchants.length === 0 ? (
-            <p className="muted">No merchant data yet.</p>
-          ) : (
-            <div className="merchantList">
-              {topMerchants.map((m) => (
-                <div className="merchantRow" key={m.name}>
-                  <div>
-                    <strong>{m.name}</strong>
-                    <small className="muted">
-                      {m.count} payment{m.count === 1 ? '' : 's'}
-                    </small>
+          <div className="periodPills">
+            {(
+              [
+                ['week', 'This Week'],
+                ['month', 'This Month'],
+                ['30d', '30 Days'],
+                ['all', 'All Time'],
+              ] as [PeriodKey, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`pillBtn ${period === key ? 'active' : ''}`}
+                onClick={() => setPeriod(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="navRight">
+            <button
+              type="button"
+              className="btnGhost iconBtn"
+              onClick={() => setDark(!dark)}
+              title="Toggle theme"
+            >
+              {dark ? '☀ Light' : '☾ Dark'}
+            </button>
+            <button
+              type="button"
+              className="btnPrimary"
+              onClick={() => setShowAddModal(true)}
+            >
+              + Add Expense
+            </button>
+            <button
+              type="button"
+              className="btnGhost"
+              onClick={() => db.auth.signOut()}
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <main className="pageWrap">
+        {message && (
+          <div className="toastBanner">
+            <span>{message}</span>
+            <button type="button" onClick={() => setMessage('')}>
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Spendee-inspired Wallets Strip */}
+        <section className="walletsGrid">
+          <button
+            type="button"
+            className={`walletCard hero ${wallet === 'all' ? 'selected' : ''}`}
+            onClick={() => setWallet('all')}
+          >
+            <div className="walletTop">
+              <span className="walletLabel">All Wallets</span>
+              <span className="walletBadge">{walletTotals.allCount} txns</span>
+            </div>
+            <strong className="walletAmount">{formatInr(walletTotals.all, 2)}</strong>
+            <span className="walletHint">Combined spending</span>
+          </button>
+
+          <button
+            type="button"
+            className={`walletCard ${wallet === 'upi' ? 'selected' : ''}`}
+            onClick={() => setWallet(wallet === 'upi' ? 'all' : 'upi')}
+          >
+            <div className="walletTop">
+              <span className="walletLabel">UPI &amp; Apps</span>
+              <span className="walletBadge mint">{walletTotals.upiCount} txns</span>
+            </div>
+            <strong className="walletAmount">{formatInr(walletTotals.upi, 2)}</strong>
+            <span className="walletHint">GPay · PhonePe · Paytm</span>
+          </button>
+
+          <button
+            type="button"
+            className={`walletCard ${wallet === 'bank' ? 'selected' : ''}`}
+            onClick={() => setWallet(wallet === 'bank' ? 'all' : 'bank')}
+          >
+            <div className="walletTop">
+              <span className="walletLabel">Bank &amp; Cards</span>
+              <span className="walletBadge blue">{walletTotals.bankCount} txns</span>
+            </div>
+            <strong className="walletAmount">{formatInr(walletTotals.bank, 2)}</strong>
+            <span className="walletHint">SMS &amp; card alerts</span>
+          </button>
+
+          <button
+            type="button"
+            className={`walletCard ${wallet === 'cash' ? 'selected' : ''}`}
+            onClick={() => setWallet(wallet === 'cash' ? 'all' : 'cash')}
+          >
+            <div className="walletTop">
+              <span className="walletLabel">Cash &amp; Manual</span>
+              <span className="walletBadge amber">{walletTotals.cashCount} txns</span>
+            </div>
+            <strong className="walletAmount">{formatInr(walletTotals.cash, 2)}</strong>
+            <span className="walletHint">Voice &amp; manual entries</span>
+          </button>
+        </section>
+
+        {/* Analytics Section: Donut Chart + Category Breakdown + Cashflow Trend */}
+        <section className="analyticsGrid">
+          <div className="card">
+            <div className="cardHead">
+              <div>
+                <h2>Spending by Category</h2>
+                <p className="mutedText">Tap any slice or category to filter</p>
+              </div>
+              {filterCategory !== 'All' && (
+                <button
+                  type="button"
+                  className="btnSmallGhost"
+                  onClick={() => setFilterCategory('All')}
+                >
+                  Clear filter ({filterCategory})
+                </button>
+              )}
+            </div>
+
+            {categorySummary.length === 0 ? (
+              <div className="emptyState">
+                No expenses recorded for this wallet &amp; period yet.
+              </div>
+            ) : (
+              <div className="donutLayout">
+                <div className="donutBox">
+                  <svg viewBox="0 0 180 180" className="donutSvg">
+                    <circle
+                      cx="90"
+                      cy="90"
+                      r="72"
+                      fill="none"
+                      stroke="var(--ring-track)"
+                      strokeWidth="22"
+                    />
+                    {donutSegments.map((seg) => {
+                      const isDimmed =
+                        (hoveredCat && hoveredCat !== seg.category) ||
+                        (filterCategory !== 'All' &&
+                          !hoveredCat &&
+                          filterCategory !== seg.category);
+                      return (
+                        <circle
+                          key={seg.category}
+                          cx="90"
+                          cy="90"
+                          r="72"
+                          fill="none"
+                          stroke={seg.color}
+                          strokeWidth={
+                            hoveredCat === seg.category ||
+                            filterCategory === seg.category
+                              ? '26'
+                              : '22'
+                          }
+                          strokeDasharray={seg.dashArray}
+                          strokeDashoffset={seg.dashOffset}
+                          strokeLinecap="round"
+                          transform="rotate(-90 90 90)"
+                          style={{
+                            opacity: isDimmed ? 0.3 : 1,
+                            cursor: 'pointer',
+                            transition: 'all 0.2s ease',
+                          }}
+                          onMouseEnter={() => setHoveredCat(seg.category)}
+                          onMouseLeave={() => setHoveredCat(null)}
+                          onClick={() =>
+                            setFilterCategory(
+                              filterCategory === seg.category
+                                ? 'All'
+                                : seg.category
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </svg>
+                  <div className="donutCenter">
+                    <span className="donutCenterLabel">
+                      {activeCategoryData
+                        ? activeCategoryData.category
+                        : 'Total Spent'}
+                    </span>
+                    <strong className="donutCenterValue">
+                      {formatInr(
+                        activeCategoryData
+                          ? activeCategoryData.total
+                          : totalSpent
+                      )}
+                    </strong>
+                    {activeCategoryData && (
+                      <span className="donutCenterPct">
+                        {Math.round(activeCategoryData.pct)}% of total
+                      </span>
+                    )}
                   </div>
-                  <strong>
-                    ₹{m.total.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                  </strong>
+                </div>
+
+                <div className="catLegend">
+                  {categorySummary.map((item) => {
+                    const meta =
+                      CATEGORY_META[item.category] || CATEGORY_META.Other;
+                    const active = filterCategory === item.category;
+                    return (
+                      <button
+                        type="button"
+                        key={item.category}
+                        className={`catRow ${active ? 'active' : ''}`}
+                        onMouseEnter={() => setHoveredCat(item.category)}
+                        onMouseLeave={() => setHoveredCat(null)}
+                        onClick={() =>
+                          setFilterCategory(active ? 'All' : item.category)
+                        }
+                      >
+                        <div className="catLeft">
+                          <span
+                            className="catIconCircle"
+                            style={{ color: meta.color, background: meta.bg }}
+                          >
+                            <CategoryGlyph category={item.category} />
+                          </span>
+                          <div>
+                            <div className="catName">{item.category}</div>
+                            <div className="catMeta">
+                              {item.count} payment{item.count === 1 ? '' : 's'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="catRight">
+                          <strong>{formatInr(item.total)}</strong>
+                          <span>{Math.round(item.pct)}%</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="sideColumn">
+            <div className="card">
+              <div className="cardHead">
+                <div>
+                  <h2>Last 7 Days</h2>
+                  <p className="mutedText">Daily spending rhythm</p>
+                </div>
+              </div>
+              <div className="barChart">
+                {dailyBars.map((d) => {
+                  const heightPct = Math.max(
+                    6,
+                    Math.round((d.total / maxDaily) * 100)
+                  );
+                  return (
+                    <div className="barCol" key={d.key}>
+                      <span className="barVal">
+                        {d.total > 0 ? formatInr(d.total) : ''}
+                      </span>
+                      <div className="barSlot">
+                        <div
+                          className={`barStick ${d.total > 0 ? 'filled' : ''}`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </div>
+                      <span className="barLbl">{d.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="cardHead">
+                <div>
+                  <h2>Top Merchants</h2>
+                  <p className="mutedText">Where your money goes most</p>
+                </div>
+              </div>
+              {topMerchants.length === 0 ? (
+                <p className="mutedText">No merchants yet.</p>
+              ) : (
+                <div className="merchantStack">
+                  {topMerchants.map((m) => {
+                    const meta =
+                      CATEGORY_META[m.category] || CATEGORY_META.Other;
+                    return (
+                      <div className="merchantLine" key={m.name}>
+                        <div className="catLeft">
+                          <span
+                            className="catIconCircle sm"
+                            style={{ color: meta.color, background: meta.bg }}
+                          >
+                            <CategoryGlyph category={m.category} />
+                          </span>
+                          <div>
+                            <div className="catName">{m.name}</div>
+                            <div className="catMeta">
+                              {m.count} txn{m.count === 1 ? '' : 's'} ·{' '}
+                              {m.category}
+                            </div>
+                          </div>
+                        </div>
+                        <strong className="expenseAmt">
+                          -{formatInr(m.total)}
+                        </strong>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Transactions Daily Timeline */}
+        <section className="card">
+          <div className="timelineHeader">
+            <div>
+              <h2>Transactions ({filteredRows.length})</h2>
+              <p className="mutedText">
+                Grouped by day · Re-categorize any item to teach auto-rules
+              </p>
+            </div>
+            <div className="toolbarControls">
+              <input
+                className="searchField"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search merchant, UPI ID, app..."
+              />
+              <select
+                className="selectField"
+                value={filterCategory}
+                onChange={(e) => setFilterCategory(e.target.value)}
+              >
+                <option value="All">All categories</option>
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className={`pillBtn ${onlyReview ? 'activeAmber' : ''}`}
+                onClick={() => setOnlyReview(!onlyReview)}
+              >
+                Needs review ({reviewCount})
+              </button>
+              <button type="button" className="btnGhost" onClick={load}>
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {groupedByDay.length === 0 ? (
+            <div className="emptyState">
+              No transactions match your current filters.
+            </div>
+          ) : (
+            <div className="dayGroups">
+              {groupedByDay.map((group) => (
+                <div className="dayGroup" key={group.key}>
+                  <div className="dayHeading">
+                    <span>{group.heading}</span>
+                    <strong className="dayTotal">
+                      -{formatInr(group.total, 2)}
+                    </strong>
+                  </div>
+                  <div className="txList">
+                    {group.items.map((r) => {
+                      const meta =
+                        CATEGORY_META[r.category] || CATEGORY_META.Other;
+                      return (
+                        <div className="txRow" key={r.id}>
+                          <div className="txMain">
+                            <span
+                              className="catIconCircle"
+                              style={{
+                                color: meta.color,
+                                background: meta.bg,
+                              }}
+                            >
+                              <CategoryGlyph category={r.category} />
+                            </span>
+                            <div className="txDetails">
+                              <div className="txTitleRow">
+                                <strong>
+                                  {r.merchant || r.note || 'Payment'}
+                                </strong>
+                                {r.status === 'needs_review' && (
+                                  <span className="reviewBadge">
+                                    Needs review
+                                  </span>
+                                )}
+                              </div>
+                              <div className="txSub">
+                                <span>{r.app_name || r.source}</span>
+                                {r.payment_method && (
+                                  <span>· {r.payment_method}</span>
+                                )}
+                                {r.upi_id && <span>· {r.upi_id}</span>}
+                                <span>
+                                  ·{' '}
+                                  {new Date(r.occurred_at).toLocaleTimeString(
+                                    'en-IN',
+                                    { hour: '2-digit', minute: '2-digit' }
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="txControls">
+                            <select
+                              className="inlineCatSelect"
+                              value={r.category}
+                              onChange={(e) =>
+                                updateCategory(r, e.target.value)
+                              }
+                            >
+                              {CATEGORIES.map((c) => (
+                                <option key={c} value={c}>
+                                  {c}
+                                </option>
+                              ))}
+                            </select>
+                            <strong className="expenseAmt txAmount">
+                              -{formatInr(Number(r.amount), 2)}
+                            </strong>
+                            <button
+                              type="button"
+                              className="deleteIconBtn"
+                              onClick={() => removeTx(r.id)}
+                              title="Delete transaction"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
             </div>
           )}
-        </div>
-      </section>
+        </section>
+      </main>
 
-      <section className="panel">
-        <h2>Add an expense</h2>
-        <form onSubmit={add} className="expenseForm">
-          <label>
-            Amount (₹)
-            <input
-              required
-              type="number"
-              min="0.01"
-              step="0.01"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              placeholder="500"
-            />
-          </label>
-          <label>
-            Merchant / description
-            <input
-              value={merchant}
-              onChange={(e) => setMerchant(e.target.value)}
-              placeholder="Mutton shop"
-            />
-          </label>
-          <label>
-            Category
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              {CATEGORIES.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Note
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional"
-            />
-          </label>
-          <button disabled={busy}>Save expense</button>
-        </form>
-        {message && <p className="notice">{message}</p>}
-      </section>
-
-      <section className="panel">
-        <div className="sectionHead">
-          <h2>Transactions ({filteredRows.length})</h2>
-          <div className="filterBar">
-            <input
-              className="searchInput"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search merchant or UPI..."
-            />
-            <select
-              value={filterCategory}
-              onChange={(e) => setFilterCategory(e.target.value)}
-            >
-              <option value="All">All categories</option>
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className={onlyReview ? '' : 'secondary'}
-              onClick={() => setOnlyReview(!onlyReview)}
-            >
-              Needs review ({reviewCount})
-            </button>
-            <button type="button" className="secondary" onClick={load}>
-              Refresh
-            </button>
+      {showAddModal && (
+        <div
+          className="modalBackdrop"
+          onClick={() => setShowAddModal(false)}
+        >
+          <div className="modalCard" onClick={(e) => e.stopPropagation()}>
+            <div className="cardHead">
+              <h2>Add Cash / Manual Expense</h2>
+              <button
+                type="button"
+                className="deleteIconBtn"
+                onClick={() => setShowAddModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={addExpense} className="modalForm">
+              <label className="field">
+                <span>Amount (₹)</span>
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  placeholder="500"
+                />
+              </label>
+              <label className="field">
+                <span>Paid to / Merchant</span>
+                <input
+                  value={merchant}
+                  onChange={(e) => setMerchant(e.target.value)}
+                  placeholder="e.g. Swiggy, Mutton shop"
+                />
+              </label>
+              <label className="field">
+                <span>Category</span>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                >
+                  {CATEGORIES.map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Note (optional)</span>
+                <input
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Any extra context"
+                />
+              </label>
+              <div className="modalActions">
+                <button
+                  type="button"
+                  className="btnGhost"
+                  onClick={() => setShowAddModal(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btnPrimary" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Expense'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
-
-        {filteredRows.length === 0 ? (
-          <p className="muted">
-            No matching expenses. Pay via GPay/PhonePe/Paytm on Android or add one above.
-          </p>
-        ) : (
-          <div className="tableWrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Merchant</th>
-                  <th>Category</th>
-                  <th>App / Source</th>
-                  <th>Status</th>
-                  <th className="right">Amount</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRows.map((r) => (
-                  <tr key={r.id}>
-                    <td>{new Date(r.occurred_at).toLocaleString('en-IN')}</td>
-                    <td>
-                      <div>{r.merchant || r.note || 'Payment'}</div>
-                      {r.upi_id && <small className="muted">{r.upi_id}</small>}
-                    </td>
-                    <td>
-                      <select
-                        className="inlineSelect"
-                        value={r.category}
-                        onChange={(e) => updateCategory(r, e.target.value)}
-                      >
-                        {CATEGORIES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      {r.app_name || r.source}
-                      {r.payment_method ? ` · ${r.payment_method}` : ''}
-                    </td>
-                    <td>
-                      <span
-                        className={
-                          r.status === 'needs_review' ? 'pill review' : 'pill'
-                        }
-                      >
-                        {r.status}
-                      </span>
-                    </td>
-                    <td className="right">
-                      ₹{Number(r.amount).toLocaleString('en-IN')}
-                    </td>
-                    <td>
-                      <button
-                        className="delete"
-                        onClick={() => remove(r.id)}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <p className="foot">
-        Private by account · Synced with Supabase · Auto-classified expenses
-      </p>
-    </main>
+      )}
+    </div>
   );
 }
