@@ -1,19 +1,47 @@
 package com.example.expensetracker
 
+import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.util.concurrent.Executors
 
 class PaymentNotificationListener : NotificationListenerService() {
+
+    private val worker = Executors.newSingleThreadExecutor()
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName ?: return
-        val extras = sbn.notification.extras
-        val title = extras.getCharSequence("android.title")?.toString().orEmpty()
-        val text = extras.getCharSequence("android.text")?.toString().orEmpty()
-        val big = extras.getCharSequence("android.bigText")?.toString().orEmpty()
-        val combined = listOf(title, text, big).filter { it.isNotBlank() }.joinToString(" ")
+        if (pkg == applicationContext.packageName) return
+
+        val flags = sbn.notification.flags
+        if ((flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
+
+        val extras = sbn.notification.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+        val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+
+        val combined = listOf(title, text, big, sub).filter { it.isNotBlank() }.joinToString(" ")
         if (combined.isBlank()) return
-        val paymentApp = pkg in setOf("com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm")
-        val looksLikeBankAlert = Regex("(?i)(debited|credited|spent|purchase|transaction|INR|Rs\\.?|₹)").containsMatchIn(combined)
-        if (paymentApp || looksLikeBankAlert) Capture.submit(this, combined, "notification", pkg)
+
+        val shouldInspect = TransactionParser.isSupportedPaymentPackage(pkg) ||
+            TransactionParser.looksLikeExpenseAlert(combined)
+        if (!shouldInspect) return
+
+        val timestamp = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+        val appContext = applicationContext
+        worker.execute {
+            Capture.captureAndStore(
+                context = appContext,
+                title = title,
+                text = text,
+                bigText = listOf(big, sub).filter { it.isNotBlank() }.joinToString(" "),
+                source = "notification",
+                packageName = pkg,
+                occurredAtMs = timestamp
+            )
+        }
     }
 }

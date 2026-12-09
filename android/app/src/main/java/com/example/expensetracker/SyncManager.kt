@@ -1,0 +1,219 @@
+package com.example.expensetracker
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+import java.util.concurrent.Executors
+
+data class SyncResult(
+    val pushed: Int,
+    val pulled: Int,
+    val error: String? = null
+)
+
+object SyncManager {
+    private val executor = Executors.newSingleThreadExecutor()
+
+    fun isConfigured(context: Context): Boolean {
+        val url = context.getString(R.string.supabase_url).trim()
+        val key = context.getString(R.string.supabase_anon_key).trim()
+        return url.startsWith("https://") &&
+            !url.contains("YOUR_PROJECT") &&
+            key.isNotBlank() &&
+            !key.contains("YOUR_SUPABASE")
+    }
+
+    fun isSignedIn(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
+        return !prefs.getString("access_token", null).isNullOrBlank()
+    }
+
+    fun syncAsync(context: Context) {
+        if (!isConfigured(context) || !isSignedIn(context)) return
+        executor.execute {
+            syncBlocking(context)
+        }
+    }
+
+    fun syncBlocking(context: Context, pullRemote: Boolean = false): SyncResult {
+        if (!isConfigured(context)) return SyncResult(0, 0, "Supabase not configured in strings.xml")
+        val token = Capture.tokenFor(context) ?: return SyncResult(0, 0, "Not signed in")
+        val baseUrl = context.getString(R.string.supabase_url).trimEnd('/')
+        val anonKey = context.getString(R.string.supabase_anon_key)
+        val db = ExpenseDatabase.get(context)
+
+        var pushed = 0
+        var pulled = 0
+
+        try {
+            val pending = db.getPendingSyncRecords()
+            for (record in pending) {
+                if (record.deleted) {
+                    val deletedOk = deleteRemote(baseUrl, anonKey, token, record)
+                    if (deletedOk) {
+                        db.hardDelete(record.id)
+                        pushed++
+                    }
+                } else {
+                    val upsertOk = upsertRemote(baseUrl, anonKey, token, record)
+                    if (upsertOk) {
+                        db.markSynced(record.id)
+                        pushed++
+                    }
+                }
+            }
+
+            if (pullRemote) {
+                pulled = pullRecentRemote(baseUrl, anonKey, token, db)
+            }
+        } catch (e: Exception) {
+            Log.e("SyncManager", "Sync error", e)
+            return SyncResult(pushed, pulled, e.message ?: "Sync error")
+        }
+
+        if (pushed > 0 || pulled > 0) {
+            ExpenseEvents.notifyChanged()
+        }
+        return SyncResult(pushed, pulled, null)
+    }
+
+    private fun upsertRemote(
+        baseUrl: String,
+        anonKey: String,
+        token: String,
+        record: ExpenseRecord,
+        includeExtendedCols: Boolean = true
+    ): Boolean {
+        val body = JSONObject().apply {
+            put("id", record.id)
+            put("amount", record.amount)
+            put("currency", record.currency)
+            put("merchant", record.merchant)
+            put("category", record.category)
+            put("source", record.source)
+            put("note", record.note)
+            put("occurred_at", record.occurredAtIso)
+            put("fingerprint", record.fingerprint)
+            put("status", record.status)
+            if (record.rawText.isNotBlank()) put("raw_text", record.rawText.take(1000))
+            if (includeExtendedCols) {
+                put("app_name", record.appName)
+                put("upi_id", record.upiId)
+                put("payment_method", record.paymentMethod)
+            }
+        }
+
+        val conn = (URL("$baseUrl/rest/v1/transactions?on_conflict=id").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12000
+            readTimeout = 12000
+            setRequestProperty("apikey", anonKey)
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+        }
+
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+        val code = conn.responseCode
+        val errorBody = if (code !in 200..299) conn.errorStream?.bufferedReader()?.readText().orEmpty() else ""
+        conn.disconnect()
+
+        if (code in 200..299) return true
+
+        // Fallback if Supabase schema hasn't run the extended columns migration yet
+        if (code == 400 && includeExtendedCols && errorBody.contains("column", ignoreCase = true)) {
+            return upsertRemote(baseUrl, anonKey, token, record, includeExtendedCols = false)
+        }
+
+        // Duplicate fingerprint conflict on another row id -> treat as synced
+        if (code == 409) return true
+
+        Log.w("SyncManager", "Upsert failed ($code): $errorBody")
+        return false
+    }
+
+    private fun deleteRemote(
+        baseUrl: String,
+        anonKey: String,
+        token: String,
+        record: ExpenseRecord
+    ): Boolean {
+        val conn = (URL("$baseUrl/rest/v1/transactions?id=eq.${record.id}").openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            connectTimeout = 12000
+            readTimeout = 12000
+            setRequestProperty("apikey", anonKey)
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        val code = conn.responseCode
+        conn.disconnect()
+        return code in 200..299
+    }
+
+    private fun pullRecentRemote(
+        baseUrl: String,
+        anonKey: String,
+        token: String,
+        db: ExpenseDatabase
+    ): Int {
+        val conn = (URL("$baseUrl/rest/v1/transactions?select=*&order=occurred_at.desc&limit=200").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12000
+            readTimeout = 12000
+            setRequestProperty("apikey", anonKey)
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            conn.disconnect()
+            return 0
+        }
+        val text = conn.inputStream.bufferedReader().readText()
+        conn.disconnect()
+
+        val arr = JSONArray(text)
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val iso = o.safeString("occurred_at", Instant.now().toString())
+            val ms = try {
+                Instant.parse(iso).toEpochMilli()
+            } catch (_: Exception) {
+                System.currentTimeMillis()
+            }
+            val record = ExpenseRecord(
+                id = o.getString("id"),
+                amount = o.getDouble("amount"),
+                currency = o.safeString("currency", "INR"),
+                merchant = o.safeString("merchant", "Expense"),
+                upiId = o.safeString("upi_id"),
+                category = o.safeString("category", "Other"),
+                source = o.safeString("source", "manual"),
+                appName = o.safeString("app_name"),
+                paymentMethod = o.safeString("payment_method", "UPI"),
+                note = o.safeString("note"),
+                occurredAtMs = ms,
+                occurredAtIso = iso,
+                fingerprint = o.safeString("fingerprint", o.getString("id")),
+                status = o.safeString("status", "confirmed"),
+                rawText = o.safeString("raw_text"),
+                synced = true,
+                deleted = false
+            )
+            db.upsertFromRemote(record)
+            count++
+        }
+        return count
+    }
+
+    private fun JSONObject.safeString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val value = optString(key, fallback)
+        return if (value.isBlank() || value == "null") fallback else value
+    }
+}

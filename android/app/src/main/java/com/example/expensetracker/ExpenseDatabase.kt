@@ -1,0 +1,479 @@
+package com.example.expensetracker
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import java.time.Instant
+import java.util.UUID
+import kotlin.math.abs
+
+data class ExpenseRecord(
+    val id: String,
+    val amount: Double,
+    val currency: String,
+    val merchant: String,
+    val upiId: String,
+    val category: String,
+    val source: String,
+    val appName: String,
+    val paymentMethod: String,
+    val note: String,
+    val occurredAtMs: Long,
+    val occurredAtIso: String,
+    val fingerprint: String,
+    val status: String,
+    val rawText: String,
+    val synced: Boolean,
+    val deleted: Boolean
+)
+
+data class MerchantRule(
+    val pattern: String,
+    val category: String,
+    val updatedAtMs: Long
+)
+
+sealed class CaptureSaveResult {
+    data class Inserted(val id: String) : CaptureSaveResult()
+    data class Merged(val id: String) : CaptureSaveResult()
+    data object Duplicate : CaptureSaveResult()
+}
+
+object ExpenseEvents {
+    private val _updates = MutableSharedFlow<Long>(extraBufferCapacity = 32)
+    val updates = _updates.asSharedFlow()
+
+    fun notifyChanged() {
+        _updates.tryEmit(System.currentTimeMillis())
+    }
+}
+
+class ExpenseDatabase private constructor(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS transactions (
+                id TEXT PRIMARY KEY,
+                amount REAL NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'INR',
+                merchant TEXT NOT NULL,
+                upi_id TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'Other',
+                source TEXT NOT NULL,
+                app_name TEXT NOT NULL DEFAULT '',
+                payment_method TEXT NOT NULL DEFAULT 'UPI',
+                note TEXT NOT NULL DEFAULT '',
+                occurred_at_ms INTEGER NOT NULL,
+                occurred_at_iso TEXT NOT NULL,
+                fingerprint TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL DEFAULT 'needs_review',
+                raw_text TEXT NOT NULL DEFAULT '',
+                synced INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_occurred ON transactions(occurred_at_ms DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_status ON transactions(status)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS merchant_rules (
+                pattern TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    @Synchronized
+    fun insertOrMergeCaptured(
+        parsed: ParsedExpense,
+        classification: ClassificationResult,
+        source: String,
+        fingerprint: String
+    ): CaptureSaveResult {
+        val db = writableDatabase
+
+        // 1. Exact fingerprint check
+        db.rawQuery("SELECT id FROM transactions WHERE fingerprint = ? LIMIT 1", arrayOf(fingerprint)).use { c ->
+            if (c.moveToFirst()) return CaptureSaveResult.Duplicate
+        }
+
+        // 2. Cross-source deduplication (e.g. GPay notification + Bank SMS within 3 minutes for the same amount)
+        val windowStart = parsed.occurredAtMs - 180_000L
+        val windowEnd = parsed.occurredAtMs + 180_000L
+        db.rawQuery(
+            """
+            SELECT id, amount, merchant, upi_id, category, app_name, status, note
+            FROM transactions
+            WHERE deleted = 0
+              AND source IN ('notification', 'sms')
+              AND occurred_at_ms BETWEEN ? AND ?
+            ORDER BY occurred_at_ms DESC
+            """.trimIndent(),
+            arrayOf(windowStart.toString(), windowEnd.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val existingAmount = c.getDouble(1)
+                if (abs(existingAmount - parsed.amount) < 0.01) {
+                    val existingId = c.getString(0)
+                    val existingMerchant = c.getString(2)
+                    val existingUpi = c.getString(3)
+                    val existingCategory = c.getString(4)
+                    val existingApp = c.getString(5)
+                    val existingStatus = c.getString(6)
+
+                    val betterMerchant = pickBetterMerchant(existingMerchant, existingApp, parsed.merchant, parsed.appName)
+                    val betterUpi = existingUpi.ifBlank { parsed.upiId }
+                    val betterCategory = if (existingCategory == "Other" && classification.category != "Other") {
+                        classification.category
+                    } else {
+                        existingCategory
+                    }
+                    val betterStatus = if (existingStatus == "confirmed" || classification.status == "confirmed") {
+                        "confirmed"
+                    } else {
+                        "needs_review"
+                    }
+
+                    val updates = ContentValues().apply {
+                        put("merchant", betterMerchant)
+                        put("upi_id", betterUpi)
+                        put("category", betterCategory)
+                        put("status", betterStatus)
+                        put("synced", 0)
+                    }
+                    db.update("transactions", updates, "id = ?", arrayOf(existingId))
+                    ExpenseEvents.notifyChanged()
+                    return CaptureSaveResult.Merged(existingId)
+                }
+            }
+        }
+
+        // 3. Insert new transaction
+        val id = UUID.randomUUID().toString()
+        val iso = Instant.ofEpochMilli(parsed.occurredAtMs).toString()
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("amount", parsed.amount)
+            put("currency", "INR")
+            put("merchant", parsed.merchant)
+            put("upi_id", parsed.upiId)
+            put("category", classification.category)
+            put("source", source)
+            put("app_name", parsed.appName)
+            put("payment_method", parsed.paymentMethod)
+            put("note", classification.reason)
+            put("occurred_at_ms", parsed.occurredAtMs)
+            put("occurred_at_iso", iso)
+            put("fingerprint", fingerprint)
+            put("status", classification.status)
+            put("raw_text", parsed.rawText)
+            put("synced", 0)
+            put("deleted", 0)
+        }
+        db.insertOrThrow("transactions", null, cv)
+        ExpenseEvents.notifyChanged()
+        return CaptureSaveResult.Inserted(id)
+    }
+
+    @Synchronized
+    fun insertManual(
+        amount: Double,
+        merchant: String,
+        category: String,
+        note: String = "",
+        source: String = "cash",
+        paymentMethod: String = "Cash"
+    ): String {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val iso = Instant.ofEpochMilli(now).toString()
+        val fp = "manual|$id"
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("amount", amount)
+            put("currency", "INR")
+            put("merchant", merchant.ifBlank { "Cash expense" })
+            put("upi_id", "")
+            put("category", category.ifBlank { "Other" })
+            put("source", source)
+            put("app_name", if (source == "cash") "Cash" else "Manual")
+            put("payment_method", paymentMethod)
+            put("note", note.ifBlank { "Manual entry" })
+            put("occurred_at_ms", now)
+            put("occurred_at_iso", iso)
+            put("fingerprint", fp)
+            put("status", "confirmed")
+            put("raw_text", "")
+            put("synced", 0)
+            put("deleted", 0)
+        }
+        writableDatabase.insertOrThrow("transactions", null, cv)
+        ExpenseEvents.notifyChanged()
+        return id
+    }
+
+    @Synchronized
+    fun updateTransaction(
+        id: String,
+        merchant: String,
+        category: String,
+        note: String,
+        status: String = "confirmed"
+    ) {
+        val cv = ContentValues().apply {
+            put("merchant", merchant.trim().ifBlank { "Expense" })
+            put("category", category.ifBlank { "Other" })
+            put("note", note.trim())
+            put("status", status)
+            put("synced", 0)
+        }
+        writableDatabase.update("transactions", cv, "id = ?", arrayOf(id))
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun markDeleted(id: String) {
+        val db = writableDatabase
+        db.rawQuery("SELECT synced FROM transactions WHERE id = ? LIMIT 1", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) {
+                val synced = c.getInt(0) == 1
+                if (synced) {
+                    val cv = ContentValues().apply {
+                        put("deleted", 1)
+                        put("synced", 0)
+                    }
+                    db.update("transactions", cv, "id = ?", arrayOf(id))
+                } else {
+                    db.delete("transactions", "id = ?", arrayOf(id))
+                }
+            }
+        }
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun upsertRule(pattern: String, category: String, applyToPending: Boolean = true) {
+        val norm = CategoryClassifier.normalizePattern(pattern)
+        if (norm.length < 2) return
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("pattern", norm)
+            put("category", category)
+            put("updated_at_ms", now)
+        }
+        writableDatabase.insertWithOnConflict("merchant_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+
+        if (applyToPending) {
+            val pending = getTransactions(status = "needs_review")
+            for (tx in pending) {
+                val m = CategoryClassifier.normalizePattern(tx.merchant)
+                val u = CategoryClassifier.normalizePattern(tx.upiId)
+                if (m == norm || u == norm || (norm.length >= 3 && (m.contains(norm) || u.contains(norm)))) {
+                    val update = ContentValues().apply {
+                        put("category", category)
+                        put("status", "confirmed")
+                        put("note", "Auto-classified by rule \"$norm\"")
+                        put("synced", 0)
+                    }
+                    writableDatabase.update("transactions", update, "id = ?", arrayOf(tx.id))
+                }
+            }
+        }
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun deleteRule(pattern: String) {
+        writableDatabase.delete("merchant_rules", "pattern = ?", arrayOf(pattern))
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun getRules(): List<MerchantRule> {
+        val list = mutableListOf<MerchantRule>()
+        readableDatabase.rawQuery(
+            "SELECT pattern, category, updated_at_ms FROM merchant_rules ORDER BY updated_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(MerchantRule(c.getString(0), c.getString(1), c.getLong(2)))
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getRulesMap(): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        readableDatabase.rawQuery(
+            "SELECT pattern, category FROM merchant_rules ORDER BY LENGTH(pattern) DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                map[c.getString(0)] = c.getString(1)
+            }
+        }
+        return map
+    }
+
+    @Synchronized
+    fun getTransactions(
+        sinceMs: Long = 0L,
+        category: String? = null,
+        status: String? = null,
+        query: String? = null,
+        limit: Int = 500
+    ): List<ExpenseRecord> {
+        val where = mutableListOf("deleted = 0")
+        val args = mutableListOf<String>()
+
+        if (sinceMs > 0L) {
+            where.add("occurred_at_ms >= ?")
+            args.add(sinceMs.toString())
+        }
+        if (!category.isNullOrBlank() && category != "All") {
+            where.add("category = ?")
+            args.add(category)
+        }
+        if (!status.isNullOrBlank() && status != "all") {
+            where.add("status = ?")
+            args.add(status)
+        }
+        if (!query.isNullOrBlank()) {
+            val like = "%${query.trim()}%"
+            where.add("(merchant LIKE ? OR category LIKE ? OR upi_id LIKE ? OR app_name LIKE ? OR note LIKE ?)")
+            repeat(5) { args.add(like) }
+        }
+
+        val sql = "SELECT * FROM transactions WHERE ${where.joinToString(" AND ")} ORDER BY occurred_at_ms DESC LIMIT $limit"
+        val list = mutableListOf<ExpenseRecord>()
+        readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext()) {
+                list.add(readRow(c))
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun getPendingSyncCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM transactions WHERE synced = 0", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    @Synchronized
+    fun getPendingSyncRecords(): List<ExpenseRecord> {
+        val list = mutableListOf<ExpenseRecord>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM transactions WHERE synced = 0 ORDER BY occurred_at_ms ASC LIMIT 100",
+            null
+        ).use { c ->
+            while (c.moveToNext()) list.add(readRow(c))
+        }
+        return list
+    }
+
+    @Synchronized
+    fun markSynced(id: String) {
+        val cv = ContentValues().apply { put("synced", 1) }
+        writableDatabase.update("transactions", cv, "id = ?", arrayOf(id))
+    }
+
+    @Synchronized
+    fun hardDelete(id: String) {
+        writableDatabase.delete("transactions", "id = ?", arrayOf(id))
+    }
+
+    @Synchronized
+    fun upsertFromRemote(record: ExpenseRecord) {
+        val db = writableDatabase
+        // Skip if locally pending changes or pending delete exist
+        db.rawQuery("SELECT synced, deleted FROM transactions WHERE id = ? OR fingerprint = ? LIMIT 1", arrayOf(record.id, record.fingerprint)).use { c ->
+            if (c.moveToFirst()) {
+                val synced = c.getInt(0) == 1
+                val deleted = c.getInt(1) == 1
+                if (!synced || deleted) return
+            }
+        }
+        val cv = ContentValues().apply {
+            put("id", record.id)
+            put("amount", record.amount)
+            put("currency", record.currency)
+            put("merchant", record.merchant)
+            put("upi_id", record.upiId)
+            put("category", record.category)
+            put("source", record.source)
+            put("app_name", record.appName)
+            put("payment_method", record.paymentMethod)
+            put("note", record.note)
+            put("occurred_at_ms", record.occurredAtMs)
+            put("occurred_at_iso", record.occurredAtIso)
+            put("fingerprint", record.fingerprint)
+            put("status", record.status)
+            put("raw_text", record.rawText)
+            put("synced", 1)
+            put("deleted", 0)
+        }
+        db.insertWithOnConflict("transactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun pickBetterMerchant(
+        existingMerchant: String,
+        existingApp: String,
+        newMerchant: String,
+        newApp: String
+    ): String {
+        val existingGeneric = existingMerchant.isBlank() || existingMerchant.equals(existingApp, ignoreCase = true) || existingMerchant == "UPI / Bank"
+        val newGeneric = newMerchant.isBlank() || newMerchant.equals(newApp, ignoreCase = true) || newMerchant == "UPI / Bank"
+        return when {
+            existingGeneric && !newGeneric -> newMerchant
+            !existingGeneric && newGeneric -> existingMerchant
+            newMerchant.length > existingMerchant.length && !newMerchant.contains("@") -> newMerchant
+            else -> existingMerchant.ifBlank { newMerchant }
+        }
+    }
+
+    private fun readRow(c: android.database.Cursor): ExpenseRecord {
+        return ExpenseRecord(
+            id = c.getString(c.getColumnIndexOrThrow("id")),
+            amount = c.getDouble(c.getColumnIndexOrThrow("amount")),
+            currency = c.getString(c.getColumnIndexOrThrow("currency")),
+            merchant = c.getString(c.getColumnIndexOrThrow("merchant")),
+            upiId = c.getString(c.getColumnIndexOrThrow("upi_id")),
+            category = c.getString(c.getColumnIndexOrThrow("category")),
+            source = c.getString(c.getColumnIndexOrThrow("source")),
+            appName = c.getString(c.getColumnIndexOrThrow("app_name")),
+            paymentMethod = c.getString(c.getColumnIndexOrThrow("payment_method")),
+            note = c.getString(c.getColumnIndexOrThrow("note")),
+            occurredAtMs = c.getLong(c.getColumnIndexOrThrow("occurred_at_ms")),
+            occurredAtIso = c.getString(c.getColumnIndexOrThrow("occurred_at_iso")),
+            fingerprint = c.getString(c.getColumnIndexOrThrow("fingerprint")),
+            status = c.getString(c.getColumnIndexOrThrow("status")),
+            rawText = c.getString(c.getColumnIndexOrThrow("raw_text")),
+            synced = c.getInt(c.getColumnIndexOrThrow("synced")) == 1,
+            deleted = c.getInt(c.getColumnIndexOrThrow("deleted")) == 1
+        )
+    }
+
+    companion object {
+        @Volatile
+        private var instance: ExpenseDatabase? = null
+
+        fun get(context: Context): ExpenseDatabase {
+            return instance ?: synchronized(this) {
+                instance ?: ExpenseDatabase(context).also { instance = it }
+            }
+        }
+    }
+}

@@ -1,25 +1,32 @@
 # Automatic Expense Tracker (Android + Web)
 
-A starter MVP for capturing supported payment notifications/SMS into a private, multi-user Supabase database, with a Next.js web dashboard and native Android companion.
+A local-first Android expense tracker with optional Supabase cloud sync and a Next.js web dashboard. Automatically captures payments from UPI apps (GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, WhatsApp Pay, Jupiter, Fi, Slice, Navi, Super.money, bank apps) and bank debit SMS alerts, deduplicates overlapping alerts, classifies spending into categories, and remembers your custom merchant rules.
 
 ## What is included
-- `web/`: Next.js App Router dashboard, Supabase email/password auth, transaction list and manual entry.
-- `web/supabase/schema.sql`: tables, indexes, RLS policies and duplicate protection.
-- `android/`: Kotlin Android app with email/password sign-in, notification listener, optional SMS receiver, manual expense entry and direct Supabase REST sync.
+- `android/`: Native Kotlin + Jetpack Compose app:
+  - **Local-first SQLite database (`ExpenseDatabase.kt`)**: Works offline and immediately out of the box without requiring cloud setup.
+  - **Automatic UPI & Bank Capture (`PaymentNotificationListener.kt`, `BankSmsReceiver.kt`, `TransactionParser.kt`)**: Parses payments from GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, WhatsApp Pay, Jupiter, Fi, Slice, Navi, MobiKwik, Freecharge, Samsung Pay, and bank apps/SMS, while ignoring incoming credits, refunds, OTPs, failed transactions, and collect requests.
+  - **Cross-source deduplication**: When both a UPI app notification and a bank debit SMS arrive within 3 minutes for the same amount, they merge into a single transaction keeping the cleanest merchant name and UPI ID.
+  - **Smart Classification + Learned Memory (`CategoryClassifier.kt`)**: Categorizes into `Food & Groceries`, `Dining`, `Transport`, `Fuel`, `Shopping`, `Bills`, `Medical`, `Entertainment`, `Transfers`, or `Other`. Whenever you recategorize an unknown merchant or UPI ID, the app remembers that rule for future payments and updates pending `needs_review` entries.
+  - **Spending Breakdown UI (`MainActivity.kt`)**: Overview tab with Today/Week/Month/All Time totals, "Where you spent it" category breakdown bars, top merchants, searchable/filterable expense list, one-tap review & categorize dialog, voice/manual entry, and built-in payment simulator for testing.
+  - **Optional Cloud Sync (`SyncManager.kt`)**: Automatically syncs local expenses and edits to Supabase when signed in.
+- `web/`: Next.js App Router dashboard with category breakdown, top merchants, filters, inline category editing, and Supabase email/password auth.
+- `web/supabase/schema.sql`: `transactions` and `merchant_rules` tables, indexes, and RLS policies.
 
-## Important limitations
-- Automatic capture depends on the payment/bank app actually posting a readable notification or SMS. Some apps suppress, redact or change notification text. No app can reliably infer the purchased item (e.g. mutton) from a generic payment alert; merchant/category rules and user correction are provided as the next step.
-- Android notification access and SMS access are powerful permissions. They are opt-in, visible to the user and should be used only for the user's own device. SMS permissions are subject to Google Play policy; for a Play Store release, review the current policy and consider using notification-only capture or a compliant SMS Retriever/user-consented import approach.
-- Net banking and card transactions are captured only when the bank sends a supported notification/SMS. This app does not log into banks, scrape banking apps, or access bank credentials.
-- This is a functional MVP starter, not a certified financial product. Test with small/low-risk transactions and review privacy/security before production.
+## 1. Run on Android (works offline out of the box)
+1. Open the `android` folder in Android Studio (Giraffe or newer).
+2. Build and install on your Android phone (Android 8+ / API 26+).
+3. Open the **Setup** tab in the app:
+   - Enable **Notification Access** for automatic UPI & bank app capture.
+   - Optionally grant **Bank SMS Capture** as a fallback when an app suppresses notifications.
+   - Use **Test Payment Parser & Classifier** to simulate GPay/PhonePe/HDFC alerts immediately.
 
-## 1. Create Supabase project
+## 2. Optional: Enable Supabase Cloud Sync + Web Dashboard
 1. Create a project at https://supabase.com.
-2. Open SQL Editor and run `web/supabase/schema.sql`.
-3. In Project Settings > API, copy Project URL and anon/public key.
-4. In Authentication settings, enable Email provider. For easy local testing you may disable email confirmation; enable it for production.
-
-## 2. Run the web app
+2. Open the SQL Editor and run `web/supabase/schema.sql`.
+3. In Project Settings > API, copy your Project URL and anon/public key.
+4. For Android sync: edit `android/app/src/main/res/values/strings.xml` and set `supabase_url` and `supabase_anon_key`, rebuild, and sign in from the **Setup** tab.
+5. For the Web dashboard:
 ```bash
 cd web
 cp .env.example .env.local
@@ -27,23 +34,10 @@ cp .env.example .env.local
 npm install
 npm run dev
 ```
-Open http://localhost:3000. Deploy `web/` to Vercel and set the same environment variables in Vercel Project Settings. Set the project root directory to `web` if deploying this repository as-is.
+Open http://localhost:3000 and sign in with the same account.
 
-## 3. Build Android app
-1. Open the `android` folder in Android Studio (Giraffe or newer; Android Gradle Plugin will download as needed).
-2. Edit `android/app/src/main/res/values/strings.xml`: set `supabase_url` and `supabase_anon_key`.
-3. Build and install on your own Android phone.
-4. Sign in with the same Supabase account used on web.
-5. In the app, enable Notification Access. Enable SMS capture only if you understand and accept the permission implications.
-6. Send a test payment notification or use the manual entry form.
-
-The app targets Android 8+ (API 26+) and stores the Supabase session locally on-device. Never share the APK with embedded service-role keys; only the public anon key belongs in client apps. RLS protects user data.
-
-## 4. Deploy and production hardening
-- Keep Supabase RLS enabled. Never put the Supabase service-role key in the Android app or browser.
-- Add privacy policy, data deletion/export, consent screens and Play policy review before public distribution.
-- Add merchant/category rules and user correction workflows after testing real notifications from the banks/apps you use.
-- Add offline retry queue, encrypted local storage, stronger transaction parsing, rate limits and monitoring before broad release.
-
-## Supported capture format
-The Android parser looks for an amount such as `Rs. 500`, `INR 500`, or `₹500` and common debit/payment keywords. Every capture is tagged with its source and stored as `needs_review` when category/item details are uncertain. Duplicate transaction fingerprints are ignored by a database unique constraint.
+## Important limitations & privacy
+- Automatic capture depends on the payment or bank app posting a readable notification or SMS.
+- Notification and SMS permissions are opt-in and stay on-device unless you configure and sign in to Supabase sync.
+- Google Play Store releases have strict policies around `RECEIVE_SMS`; for Play Store distribution, consider notification-only capture.
+- Never embed the Supabase service-role key in the Android app or web client; only the public anon key belongs in client apps with RLS enabled.
