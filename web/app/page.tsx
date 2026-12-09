@@ -53,6 +53,13 @@ function formatInr(val: number, maxDecimals = 0): string {
   return `₹${val.toLocaleString('en-IN', { maximumFractionDigits: maxDecimals })}`;
 }
 
+function formatDbError(msg: string): string {
+  if (msg.toLowerCase().includes('permission denied')) {
+    return `${msg} — Run the updated web/supabase/schema.sql (including the GRANT statements) in your Supabase SQL Editor.`;
+  }
+  return msg;
+}
+
 function getWalletBucket(tx: Tx): WalletFilter {
   const method = (tx.payment_method || '').toLowerCase();
   const src = (tx.source || '').toLowerCase();
@@ -191,6 +198,9 @@ export default function Home() {
   const [hoveredCat, setHoveredCat] = useState<string | null>(null);
 
   useEffect(() => {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
     db.auth.getSession().then(({ data }) => setSession(data.session));
     const {
       data: { subscription },
@@ -205,7 +215,7 @@ export default function Home() {
       .select('*')
       .order('occurred_at', { ascending: false })
       .limit(500);
-    if (error) setMessage(error.message);
+    if (error) setMessage(formatDbError(error.message));
     else setRows((data as Tx[]) || []);
   }, [session]);
 
@@ -421,7 +431,7 @@ export default function Home() {
       fingerprint: crypto.randomUUID(),
     });
     setBusy(false);
-    if (error) setMessage(error.message);
+    if (error) setMessage(formatDbError(error.message));
     else {
       setAmount('');
       setMerchant('');
@@ -439,7 +449,7 @@ export default function Home() {
       .update({ category: newCategory, status: 'confirmed' })
       .eq('id', tx.id);
     if (error) {
-      setMessage(error.message);
+      setMessage(formatDbError(error.message));
       return;
     }
     const pattern = (tx.upi_id || tx.merchant || '').trim().toLowerCase();
@@ -456,7 +466,7 @@ export default function Home() {
 
   async function removeTx(id: string) {
     const { error } = await db.from('transactions').delete().eq('id', id);
-    if (error) setMessage(error.message);
+    if (error) setMessage(formatDbError(error.message));
     else load();
   }
 

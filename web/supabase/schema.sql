@@ -48,3 +48,10 @@ create table if not exists public.merchant_rules (
 alter table public.merchant_rules enable row level security;
 drop policy if exists "Users manage own merchant rules" on public.merchant_rules;
 create policy "Users manage own merchant rules" on public.merchant_rules for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Required Postgres table grants so RLS policies can execute for signed-in users
+grant usage on schema public to anon, authenticated, service_role;
+grant select, insert, update, delete on public.transactions to authenticated;
+grant select, insert, update, delete on public.merchant_rules to authenticated;
+grant all on public.transactions to service_role;
+grant all on public.merchant_rules to service_role;
