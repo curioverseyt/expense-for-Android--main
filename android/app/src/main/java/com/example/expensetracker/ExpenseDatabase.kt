@@ -36,6 +36,15 @@ data class MerchantRule(
     val updatedAtMs: Long
 )
 
+data class CaptureLogEntry(
+    val id: Long,
+    val source: String,
+    val origin: String,
+    val outcome: String,
+    val preview: String,
+    val createdAtMs: Long
+)
+
 sealed class CaptureSaveResult {
     data class Inserted(val id: String) : CaptureSaveResult()
     data class Merged(val id: String) : CaptureSaveResult()
@@ -52,7 +61,7 @@ object ExpenseEvents {
 }
 
 class ExpenseDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -63,6 +72,7 @@ class ExpenseDatabase private constructor(context: Context) :
                 currency TEXT NOT NULL DEFAULT 'INR',
                 merchant TEXT NOT NULL,
                 upi_id TEXT NOT NULL DEFAULT '',
+                utr TEXT NOT NULL DEFAULT '',
                 category TEXT NOT NULL DEFAULT 'Other',
                 source TEXT NOT NULL,
                 app_name TEXT NOT NULL DEFAULT '',
@@ -80,6 +90,7 @@ class ExpenseDatabase private constructor(context: Context) :
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_occurred ON transactions(occurred_at_ms DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_status ON transactions(status)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_utr ON transactions(utr)")
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS merchant_rules (
@@ -89,9 +100,38 @@ class ExpenseDatabase private constructor(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS capture_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN utr TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_utr ON transactions(utr)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS capture_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source TEXT NOT NULL,
+                    origin TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    preview TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
 
     @Synchronized
     fun insertOrMergeCaptured(
@@ -107,12 +147,44 @@ class ExpenseDatabase private constructor(context: Context) :
             if (c.moveToFirst()) return CaptureSaveResult.Duplicate
         }
 
-        // 2. Cross-source deduplication (e.g. GPay notification + Bank SMS within 3 minutes for the same amount)
+        // 2. UTR / UPI Reference deduplication (exact 12-digit UTR match across any time gap)
+        if (parsed.utr.isNotBlank()) {
+            db.rawQuery(
+                """
+                SELECT id, merchant, upi_id, category, app_name, status
+                FROM transactions
+                WHERE deleted = 0 AND utr = ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(parsed.utr)
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    val existingId = c.getString(0)
+                    val betterMerchant = pickBetterMerchant(c.getString(1), c.getString(4), parsed.merchant, parsed.appName)
+                    val betterUpi = c.getString(2).ifBlank { parsed.upiId }
+                    val existingCat = c.getString(3)
+                    val betterCategory = if (existingCat == "Other" && classification.category != "Other") classification.category else existingCat
+                    val betterStatus = if (c.getString(5) == "confirmed" || classification.status == "confirmed") "confirmed" else "needs_review"
+                    val updates = ContentValues().apply {
+                        put("merchant", betterMerchant)
+                        put("upi_id", betterUpi)
+                        put("category", betterCategory)
+                        put("status", betterStatus)
+                        put("synced", 0)
+                    }
+                    db.update("transactions", updates, "id = ?", arrayOf(existingId))
+                    ExpenseEvents.notifyChanged()
+                    return CaptureSaveResult.Merged(existingId)
+                }
+            }
+        }
+
+        // 3. Cross-source deduplication (e.g. GPay notification + Bank SMS within 3 minutes for the same amount)
         val windowStart = parsed.occurredAtMs - 180_000L
         val windowEnd = parsed.occurredAtMs + 180_000L
         db.rawQuery(
             """
-            SELECT id, amount, merchant, upi_id, category, app_name, status, note
+            SELECT id, amount, merchant, upi_id, category, app_name, status, utr
             FROM transactions
             WHERE deleted = 0
               AND source IN ('notification', 'sms')
@@ -130,9 +202,11 @@ class ExpenseDatabase private constructor(context: Context) :
                     val existingCategory = c.getString(4)
                     val existingApp = c.getString(5)
                     val existingStatus = c.getString(6)
+                    val existingUtr = c.getString(7)
 
                     val betterMerchant = pickBetterMerchant(existingMerchant, existingApp, parsed.merchant, parsed.appName)
                     val betterUpi = existingUpi.ifBlank { parsed.upiId }
+                    val betterUtr = existingUtr.ifBlank { parsed.utr }
                     val betterCategory = if (existingCategory == "Other" && classification.category != "Other") {
                         classification.category
                     } else {
@@ -147,6 +221,7 @@ class ExpenseDatabase private constructor(context: Context) :
                     val updates = ContentValues().apply {
                         put("merchant", betterMerchant)
                         put("upi_id", betterUpi)
+                        put("utr", betterUtr)
                         put("category", betterCategory)
                         put("status", betterStatus)
                         put("synced", 0)
@@ -158,7 +233,7 @@ class ExpenseDatabase private constructor(context: Context) :
             }
         }
 
-        // 3. Insert new transaction
+        // 4. Insert new transaction
         val id = UUID.randomUUID().toString()
         val iso = Instant.ofEpochMilli(parsed.occurredAtMs).toString()
         val cv = ContentValues().apply {
@@ -167,6 +242,7 @@ class ExpenseDatabase private constructor(context: Context) :
             put("currency", "INR")
             put("merchant", parsed.merchant)
             put("upi_id", parsed.upiId)
+            put("utr", parsed.utr)
             put("category", classification.category)
             put("source", source)
             put("app_name", parsed.appName)
@@ -464,6 +540,50 @@ class ExpenseDatabase private constructor(context: Context) :
             synced = c.getInt(c.getColumnIndexOrThrow("synced")) == 1,
             deleted = c.getInt(c.getColumnIndexOrThrow("deleted")) == 1
         )
+    }
+
+    @Synchronized
+    fun logCaptureAttempt(source: String, origin: String, outcome: String, preview: String) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("source", source)
+            put("origin", origin.take(40))
+            put("outcome", outcome.take(60))
+            put("preview", preview.take(220))
+            put("created_at_ms", System.currentTimeMillis())
+        }
+        db.insert("capture_logs", null, cv)
+        db.execSQL("DELETE FROM capture_logs WHERE id NOT IN (SELECT id FROM capture_logs ORDER BY id DESC LIMIT 25)")
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun getCaptureLogs(limit: Int = 15): List<CaptureLogEntry> {
+        val list = mutableListOf<CaptureLogEntry>()
+        readableDatabase.rawQuery(
+            "SELECT id, source, origin, outcome, preview, created_at_ms FROM capture_logs ORDER BY id DESC LIMIT $limit",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    CaptureLogEntry(
+                        id = c.getLong(0),
+                        source = c.getString(1),
+                        origin = c.getString(2),
+                        outcome = c.getString(3),
+                        preview = c.getString(4),
+                        createdAtMs = c.getLong(5)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun clearCaptureLogs() {
+        writableDatabase.delete("capture_logs", null, null)
+        ExpenseEvents.notifyChanged()
     }
 
     companion object {

@@ -1,13 +1,30 @@
 package com.example.expensetracker
 
 import android.app.Notification
+import android.content.ComponentName
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import java.util.concurrent.Executors
 
 class PaymentNotificationListener : NotificationListenerService() {
 
     private val worker = Executors.newSingleThreadExecutor()
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Log.i("PaymentNotifListener", "Notification listener connected")
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        Log.w("PaymentNotifListener", "Notification listener disconnected, requesting rebind")
+        try {
+            requestRebind(ComponentName(applicationContext, PaymentNotificationListener::class.java))
+        } catch (e: Exception) {
+            Log.w("PaymentNotifListener", "requestRebind failed", e)
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val pkg = sbn.packageName ?: return
@@ -22,8 +39,16 @@ class PaymentNotificationListener : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
         val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.joinToString(" ")
+            .orEmpty()
 
-        val combined = listOf(title, text, big, sub).filter { it.isNotBlank() }.joinToString(" ")
+        val combined = listOf(title, text, big, sub, lines)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
         if (combined.isBlank()) return
 
         val shouldInspect = TransactionParser.isSupportedPaymentPackage(pkg) ||
@@ -37,7 +62,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                 context = appContext,
                 title = title,
                 text = text,
-                bigText = listOf(big, sub).filter { it.isNotBlank() }.joinToString(" "),
+                bigText = listOf(big, sub, lines).filter { it.isNotBlank() }.joinToString(" "),
                 source = "notification",
                 packageName = pkg,
                 occurredAtMs = timestamp

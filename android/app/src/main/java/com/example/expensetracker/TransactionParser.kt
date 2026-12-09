@@ -6,6 +6,7 @@ data class ParsedExpense(
     val amount: Double,
     val merchant: String,
     val upiId: String,
+    val utr: String,
     val appName: String,
     val paymentMethod: String,
     val occurredAtMs: Long,
@@ -67,10 +68,13 @@ object TransactionParser {
 
     private val VPA_EXPLICIT_REGEX = Regex("(?i)\\bvpa\\s+([a-z0-9._-]{2,}@[a-z0-9]+)\\b")
 
+    private val UTR_REGEX = Regex("(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:\\s*no)?|rrn|txn\\s*id)[:.\\s/-]*([0-9]{12})\\b")
+
     private val GENERIC_APP_TITLES = setOf(
         "google pay", "gpay", "phonepe", "paytm", "bhim", "amazon pay", "cred",
         "whatsapp", "fampay", "jupiter", "fi", "slice", "navi", "super.money",
-        "mobikwik", "freecharge", "payment successful", "transaction alert", "upi payment"
+        "mobikwik", "freecharge", "payment successful", "transaction alert", "upi payment",
+        "messages", "google messages", "messaging"
     )
 
     fun isSupportedPaymentPackage(packageName: String): Boolean {
@@ -109,6 +113,7 @@ object TransactionParser {
         if (amount <= 0.0 || amount > 10_000_000.0) return null
 
         val upiId = extractUpiId(combined)
+        val utr = extractUtr(combined)
         val appName = detectAppName(packageName, sender, combined)
         val paymentMethod = detectPaymentMethod(combined, upiId, appName)
         val merchant = extractMerchant(title, combined, upiId, appName)
@@ -117,11 +122,16 @@ object TransactionParser {
             amount = amount,
             merchant = merchant,
             upiId = upiId,
+            utr = utr,
             appName = appName,
             paymentMethod = paymentMethod,
             occurredAtMs = occurredAtMs,
             rawText = combined.take(1000)
         )
+    }
+
+    private fun extractUtr(text: String): String {
+        return UTR_REGEX.find(text)?.groupValues?.get(1).orEmpty()
     }
 
     private fun extractAmount(text: String): Double? {
@@ -205,7 +215,9 @@ object TransactionParser {
 
         // Check notification title (GPay/PhonePe often put the recipient name in title)
         val cleanTitle = cleanMerchantName(title)
+        val looksLikeSmsSender = Regex("^[A-Za-z]{2}-[A-Za-z0-9-]+$").matches(cleanTitle)
         if (cleanTitle.isNotBlank() &&
+            !looksLikeSmsSender &&
             cleanTitle.lowercase(Locale.ROOT) !in GENERIC_APP_TITLES &&
             !Regex("(?i)(?:₹|rs\\.?|inr)\\s*[0-9]").containsMatchIn(cleanTitle) &&
             !isNoiseMerchant(cleanTitle)

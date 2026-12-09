@@ -60,6 +60,11 @@ object Capture {
         sender: String = "",
         occurredAtMs: Long = System.currentTimeMillis()
     ): CaptureOutcome {
+        val db = ExpenseDatabase.get(context)
+        val preview = listOf(title, text, bigText).filter { it.isNotBlank() }.joinToString(" ").trim()
+        val origin = TransactionParser.SUPPORTED_PAYMENT_PACKAGES[packageName]
+            ?: sender.ifBlank { packageName.ifBlank { source } }
+
         val parsed = TransactionParser.parse(
             title = title,
             text = text,
@@ -67,9 +72,14 @@ object Capture {
             packageName = packageName,
             sender = sender,
             occurredAtMs = occurredAtMs
-        ) ?: return CaptureOutcome.Ignored
+        )
+        if (parsed == null) {
+            if (preview.isNotBlank()) {
+                db.logCaptureAttempt(source, origin, "Ignored (non-debit / OTP / promo)", preview)
+            }
+            return CaptureOutcome.Ignored
+        }
 
-        val db = ExpenseDatabase.get(context)
         val rules = db.getRulesMap()
         val classification = CategoryClassifier.classify(
             merchant = parsed.merchant,
@@ -86,13 +96,18 @@ object Capture {
         val outcome = when (val result = db.insertOrMergeCaptured(parsed, classification, source, fingerprint)) {
             is CaptureSaveResult.Inserted -> {
                 Log.i("ExpenseCapture", "Saved ₹${parsed.amount} at ${parsed.merchant} -> ${classification.category}")
+                db.logCaptureAttempt(source, origin, "Saved ₹${parsed.amount} (${classification.category})", parsed.rawText)
                 CaptureOutcome.Saved(parsed.merchant, parsed.amount, classification.category, merged = false)
             }
             is CaptureSaveResult.Merged -> {
                 Log.i("ExpenseCapture", "Merged ₹${parsed.amount} (${result.id}) -> ${classification.category}")
+                db.logCaptureAttempt(source, origin, "Merged duplicate ₹${parsed.amount}", parsed.rawText)
                 CaptureOutcome.Saved(parsed.merchant, parsed.amount, classification.category, merged = true)
             }
-            CaptureSaveResult.Duplicate -> CaptureOutcome.Duplicate
+            CaptureSaveResult.Duplicate -> {
+                db.logCaptureAttempt(source, origin, "Duplicate skipped", parsed.rawText)
+                CaptureOutcome.Duplicate
+            }
         }
 
         if (outcome is CaptureOutcome.Saved) {

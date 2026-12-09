@@ -2,11 +2,16 @@ package com.example.expensetracker
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -72,8 +77,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("expense", Context.MODE_PRIVATE)
         setContent {
-            var darkTheme by remember { mutableStateOf(false) }
+            var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
             val scheme = if (darkTheme) {
                 darkColorScheme(
                     primary = MintPrimary,
@@ -101,7 +107,10 @@ class MainActivity : ComponentActivity() {
                 ExpenseTrackerApp(
                     smsPermission = smsPermission,
                     darkTheme = darkTheme,
-                    onToggleTheme = { darkTheme = !darkTheme }
+                    onToggleTheme = {
+                        darkTheme = !darkTheme
+                        prefs.edit().putBoolean("dark_theme", darkTheme).apply()
+                    }
                 )
             }
         }
@@ -147,9 +156,11 @@ fun ExpenseTrackerApp(
 
     var allTransactions by remember { mutableStateOf(emptyList<ExpenseRecord>()) }
     var learnedRules by remember { mutableStateOf(emptyList<MerchantRule>()) }
+    var captureLogs by remember { mutableStateOf(emptyList<CaptureLogEntry>()) }
     var pendingSyncCount by remember { mutableIntStateOf(0) }
     var notifEnabled by remember { mutableStateOf(isNotificationServiceEnabled(context)) }
     var smsGranted by remember { mutableStateOf(isSmsGranted(context)) }
+    var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted(context)) }
 
     var editingExpense by remember { mutableStateOf<ExpenseRecord?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -157,9 +168,19 @@ fun ExpenseTrackerApp(
     fun reloadAll() {
         allTransactions = db.getTransactions(limit = 1000)
         learnedRules = db.getRules()
+        captureLogs = db.getCaptureLogs(limit = 15)
         pendingSyncCount = db.getPendingSyncCount()
         notifEnabled = isNotificationServiceEnabled(context)
         smsGranted = isSmsGranted(context)
+        batteryUnrestricted = isBatteryUnrestricted(context)
+        if (notifEnabled) {
+            try {
+                NotificationListenerService.requestRebind(
+                    ComponentName(context, PaymentNotificationListener::class.java)
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -321,10 +342,13 @@ fun ExpenseTrackerApp(
                     context = context,
                     notifEnabled = notifEnabled,
                     smsGranted = smsGranted,
+                    batteryUnrestricted = batteryUnrestricted,
                     pendingSyncCount = pendingSyncCount,
                     learnedRules = learnedRules,
+                    captureLogs = captureLogs,
                     onRequestSms = { smsPermission.launch(Manifest.permission.RECEIVE_SMS) },
                     onDeleteRule = { pattern -> db.deleteRule(pattern) },
+                    onClearLogs = { db.clearCaptureLogs() },
                     onRefreshStatus = { reloadAll() }
                 )
             }
@@ -943,10 +967,13 @@ private fun SetupTab(
     context: Context,
     notifEnabled: Boolean,
     smsGranted: Boolean,
+    batteryUnrestricted: Boolean,
     pendingSyncCount: Int,
     learnedRules: List<MerchantRule>,
+    captureLogs: List<CaptureLogEntry>,
     onRequestSms: () -> Unit,
     onDeleteRule: (String) -> Unit,
+    onClearLogs: () -> Unit,
     onRefreshStatus: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -1027,6 +1054,44 @@ private fun SetupTab(
                             Text(if (smsGranted) "Granted" else "Grant")
                         }
                     }
+                    HorizontalDivider()
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Background Battery", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (batteryUnrestricted) "Unrestricted (recommended)" else "May sleep on Xiaomi/Samsung/OnePlus",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (batteryUnrestricted) MintDark else AmberReview
+                            )
+                        }
+                        OutlinedButton(onClick = {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: Exception) {
+                                openAppInfo(context)
+                            }
+                        }) {
+                            Text(if (batteryUnrestricted) "Manage" else "Fix")
+                        }
+                    }
+                    if (!notifEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Surface(
+                            color = Color(0xFFFEF3C7),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Android 13+ Sideloaded APK Tip", fontWeight = FontWeight.Bold, color = Color(0xFF92400E), style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "If Notification Access says \"Restricted setting\", tap Open App Info below -> tap the 3-dot menu (top right) -> Allow restricted settings -> then enable Notification Access.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF78350F)
+                                )
+                                OutlinedButton(onClick = { openAppInfo(context) }) {
+                                    Text("Open App Info")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1078,6 +1143,58 @@ private fun SetupTab(
                     }
                     if (testResult.isNotBlank()) {
                         Text(testResult, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent Raw Alerts (${captureLogs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        if (captureLogs.isNotEmpty()) {
+                            TextButton(onClick = onClearLogs) { Text("Clear") }
+                        }
+                    }
+                    if (captureLogs.isEmpty()) {
+                        Text(
+                            "No payment notifications or SMS alerts seen yet. Make a ₹1 UPI test payment or tap Simulate Payment Capture above.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    } else {
+                        captureLogs.forEach { log ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${log.origin} (${log.source})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                    Text(formatTime(log.createdAtMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                                }
+                                Text(
+                                    log.outcome,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (log.outcome.startsWith("Saved")) MintDark else AmberReview
+                                )
+                                Text(
+                                    log.preview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1500,4 +1617,16 @@ private fun isNotificationServiceEnabled(context: Context): Boolean {
 
 private fun isSmsGranted(context: Context): Boolean {
     return context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun isBatteryUnrestricted(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun openAppInfo(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    context.startActivity(intent)
 }
