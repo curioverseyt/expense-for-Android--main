@@ -18,9 +18,30 @@ data class SyncResult(
 object SyncManager {
     private val executor = Executors.newSingleThreadExecutor()
 
+    fun getUrl(context: Context): String {
+        val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
+        val overrideUrl = prefs.getString("supabase_url_override", null)?.trim().orEmpty()
+        return if (overrideUrl.isNotBlank()) overrideUrl.trimEnd('/')
+        else context.getString(R.string.supabase_url).trim().trimEnd('/')
+    }
+
+    fun getAnonKey(context: Context): String {
+        val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
+        val overrideKey = prefs.getString("supabase_anon_key_override", null)?.trim().orEmpty()
+        return if (overrideKey.isNotBlank()) overrideKey
+        else context.getString(R.string.supabase_anon_key).trim()
+    }
+
+    fun saveConfig(context: Context, url: String, anonKey: String) {
+        context.getSharedPreferences("expense", Context.MODE_PRIVATE).edit()
+            .putString("supabase_url_override", url.trim().trimEnd('/'))
+            .putString("supabase_anon_key_override", anonKey.trim())
+            .apply()
+    }
+
     fun isConfigured(context: Context): Boolean {
-        val url = context.getString(R.string.supabase_url).trim()
-        val key = context.getString(R.string.supabase_anon_key).trim()
+        val url = getUrl(context)
+        val key = getAnonKey(context)
         return url.startsWith("https://") &&
             !url.contains("YOUR_PROJECT") &&
             key.isNotBlank() &&
@@ -40,10 +61,10 @@ object SyncManager {
     }
 
     fun syncBlocking(context: Context, pullRemote: Boolean = false): SyncResult {
-        if (!isConfigured(context)) return SyncResult(0, 0, "Supabase not configured in strings.xml")
+        if (!isConfigured(context)) return SyncResult(0, 0, "Supabase URL/Key not configured")
         val token = Capture.tokenFor(context) ?: return SyncResult(0, 0, "Not signed in")
-        val baseUrl = context.getString(R.string.supabase_url).trimEnd('/')
-        val anonKey = context.getString(R.string.supabase_anon_key)
+        val baseUrl = getUrl(context)
+        val anonKey = getAnonKey(context)
         val db = ExpenseDatabase.get(context)
 
         var pushed = 0

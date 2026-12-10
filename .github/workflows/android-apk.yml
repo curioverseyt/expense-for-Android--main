@@ -50,7 +50,7 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --max-workers=2
 
       - name: Upload SpendFlow APK
         uses: actions/upload-artifact@v4

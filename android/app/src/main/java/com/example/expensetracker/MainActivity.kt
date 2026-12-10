@@ -987,12 +987,15 @@ private fun SetupTab(
     var testText by remember { mutableStateOf("Paid ₹250 to Swiggy via Google Pay") }
     var testResult by remember { mutableStateOf("") }
 
-    val supabaseConfigured = remember { SyncManager.isConfigured(context) }
+    var supabaseConfigured by remember { mutableStateOf(SyncManager.isConfigured(context)) }
+    var editingConfig by remember { mutableStateOf(!supabaseConfigured) }
+    var configUrl by remember { mutableStateOf(if (supabaseConfigured) SyncManager.getUrl(context) else "") }
+    var configKey by remember { mutableStateOf(if (supabaseConfigured) SyncManager.getAnonKey(context) else "") }
 
     suspend fun requestAuth(signUp: Boolean): Pair<String?, String> = withContext(Dispatchers.IO) {
         try {
-            val url = context.getString(R.string.supabase_url).trimEnd('/')
-            val key = context.getString(R.string.supabase_anon_key)
+            val url = SyncManager.getUrl(context)
+            val key = SyncManager.getAnonKey(context)
             val endpoint = if (signUp) "$url/auth/v1/signup" else "$url/auth/v1/token?grant_type=password"
             val c = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -1240,71 +1243,111 @@ private fun SetupTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Cloud Sync (Optional Supabase)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
-                    if (!supabaseConfigured) {
-                        Text(
-                            "Local-only mode active. Set supabase_url and supabase_anon_key in res/values/strings.xml to enable web sync.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                    } else if (token == null) {
-                        Text("Sign in to sync your local expenses with the web dashboard ($pendingSyncCount pending).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                        OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = !authBusy,
-                                onClick = {
-                                    scope.launch {
-                                        authBusy = true
-                                        val (t, msg) = requestAuth(false)
-                                        if (t != null) {
-                                            prefs.edit().putString("access_token", t).apply()
-                                            token = t
-                                            SyncManager.syncAsync(context)
-                                        }
-                                        syncStatus = msg
-                                        authBusy = false
-                                    }
-                                }
-                            ) { Text("Sign in") }
-                            OutlinedButton(
-                                enabled = !authBusy,
-                                onClick = {
-                                    scope.launch {
-                                        authBusy = true
-                                        val (t, msg) = requestAuth(true)
-                                        if (t != null) {
-                                            prefs.edit().putString("access_token", t).apply()
-                                            token = t
-                                            SyncManager.syncAsync(context)
-                                        }
-                                        syncStatus = msg
-                                        authBusy = false
-                                    }
-                                }
-                            ) { Text("Sign up") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Cloud Sync (Supabase)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        if (supabaseConfigured && !editingConfig) {
+                            TextButton(onClick = { editingConfig = true }) { Text("Edit URL/Key") }
                         }
-                    } else {
-                        Text("Signed in · $pendingSyncCount pending upload", style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (!supabaseConfigured || editingConfig) {
+                        Text(
+                            "Paste your Supabase Project URL and Anon Key (same values used in Vercel) to sync with your web dashboard.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        )
+                        OutlinedTextField(
+                            value = configUrl,
+                            onValueChange = { configUrl = it },
+                            label = { Text("Supabase URL (https://xxx.supabase.co)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = configKey,
+                            onValueChange = { configKey = it },
+                            label = { Text("Supabase Anon Key") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = !authBusy,
-                                onClick = {
-                                    scope.launch {
-                                        authBusy = true
-                                        val res = withContext(Dispatchers.IO) { SyncManager.syncBlocking(context, pullRemote = true) }
-                                        syncStatus = res.error ?: "Synced: ${res.pushed} pushed, ${res.pulled} fetched"
-                                        onRefreshStatus()
-                                        authBusy = false
-                                    }
+                            Button(onClick = {
+                                SyncManager.saveConfig(context, configUrl, configKey)
+                                supabaseConfigured = SyncManager.isConfigured(context)
+                                if (supabaseConfigured) {
+                                    editingConfig = false
+                                    syncStatus = "Cloud config saved. Sign in below to sync."
+                                } else {
+                                    syncStatus = "Enter a valid https:// Supabase URL and Anon Key."
                                 }
-                            ) { Text("Sync now") }
-                            OutlinedButton(onClick = {
-                                prefs.edit().remove("access_token").remove("refresh_token").apply()
-                                token = null
-                                syncStatus = "Signed out"
-                            }) { Text("Sign out") }
+                            }) { Text("Save Cloud Config") }
+                            if (supabaseConfigured) {
+                                OutlinedButton(onClick = { editingConfig = false }) { Text("Cancel") }
+                            }
+                        }
+                    }
+                    if (supabaseConfigured && !editingConfig) {
+                        if (token == null) {
+                            Text("Sign in with the same email/password used on Vercel ($pendingSyncCount pending).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !authBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            authBusy = true
+                                            val (t, msg) = requestAuth(false)
+                                            if (t != null) {
+                                                prefs.edit().putString("access_token", t).apply()
+                                                token = t
+                                                val res = withContext(Dispatchers.IO) { SyncManager.syncBlocking(context, pullRemote = true) }
+                                                syncStatus = res.error ?: "$msg · Synced (${res.pushed} pushed, ${res.pulled} fetched)"
+                                                onRefreshStatus()
+                                            } else {
+                                                syncStatus = msg
+                                            }
+                                            authBusy = false
+                                        }
+                                    }
+                                ) { Text("Sign in") }
+                                OutlinedButton(
+                                    enabled = !authBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            authBusy = true
+                                            val (t, msg) = requestAuth(true)
+                                            if (t != null) {
+                                                prefs.edit().putString("access_token", t).apply()
+                                                token = t
+                                                SyncManager.syncAsync(context)
+                                            }
+                                            syncStatus = msg
+                                            authBusy = false
+                                        }
+                                    }
+                                ) { Text("Sign up") }
+                            }
+                        } else {
+                            Text("Signed in · $pendingSyncCount pending upload", style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !authBusy,
+                                    onClick = {
+                                        scope.launch {
+                                            authBusy = true
+                                            val res = withContext(Dispatchers.IO) { SyncManager.syncBlocking(context, pullRemote = true) }
+                                            syncStatus = res.error ?: "Synced: ${res.pushed} pushed, ${res.pulled} fetched"
+                                            onRefreshStatus()
+                                            authBusy = false
+                                        }
+                                    }
+                                ) { Text("Sync now") }
+                                OutlinedButton(onClick = {
+                                    prefs.edit().remove("access_token").remove("refresh_token").apply()
+                                    token = null
+                                    syncStatus = "Signed out"
+                                }) { Text("Sign out") }
+                            }
                         }
                     }
                     if (syncStatus.isNotBlank()) {

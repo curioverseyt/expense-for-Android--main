@@ -22,8 +22,8 @@ object Capture {
         val refresh = prefs.getString("refresh_token", null)
         if (refresh.isNullOrBlank()) return current
         return try {
-            val base = context.getString(R.string.supabase_url).trimEnd('/')
-            val key = context.getString(R.string.supabase_anon_key)
+            val base = SyncManager.getUrl(context)
+            val key = SyncManager.getAnonKey(context)
             val c = (URL("$base/auth/v1/token?grant_type=refresh_token").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
