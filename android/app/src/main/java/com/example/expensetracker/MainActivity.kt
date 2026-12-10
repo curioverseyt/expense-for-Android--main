@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
 private enum class AppTab(val label: String) {
     OVERVIEW("Overview"),
     TIMELINE("Timeline"),
+    STORAGE("Storage"),
     SETUP("Setup")
 }
 
@@ -133,7 +134,7 @@ private enum class TimePeriod(val label: String) {
 private enum class WalletBucket(val title: String, val subtitle: String) {
     ALL("All Wallets", "Combined spending"),
     UPI("UPI & Apps", "GPay · PhonePe · Paytm"),
-    BANK("Bank & Cards", "SMS & card alerts"),
+    BANK("Cards & Bank", "Credit · Debit · Bank"),
     CASH("Cash & Manual", "Voice & manual")
 }
 
@@ -151,12 +152,14 @@ fun ExpenseTrackerApp(
     var period by remember { mutableStateOf(TimePeriod.MONTH) }
     var wallet by remember { mutableStateOf(WalletBucket.ALL) }
     var selectedCategory by remember { mutableStateOf("All") }
+    var selectedMethod by remember { mutableStateOf("All") }
     var onlyNeedsReview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     var allTransactions by remember { mutableStateOf(emptyList<ExpenseRecord>()) }
     var learnedRules by remember { mutableStateOf(emptyList<MerchantRule>()) }
     var captureLogs by remember { mutableStateOf(emptyList<CaptureLogEntry>()) }
+    var localStats by remember { mutableStateOf(LocalStorageStats(0L, 0, 0, 0, 0)) }
     var pendingSyncCount by remember { mutableIntStateOf(0) }
     var notifEnabled by remember { mutableStateOf(isNotificationServiceEnabled(context)) }
     var smsGranted by remember { mutableStateOf(isSmsGranted(context)) }
@@ -169,7 +172,8 @@ fun ExpenseTrackerApp(
         allTransactions = db.getTransactions(limit = 1000)
         learnedRules = db.getRules()
         captureLogs = db.getCaptureLogs(limit = 15)
-        pendingSyncCount = db.getPendingSyncCount()
+        localStats = db.getLocalStorageStats(context)
+        pendingSyncCount = localStats.pendingSyncCount
         notifEnabled = isNotificationServiceEnabled(context)
         smsGranted = isSmsGranted(context)
         batteryUnrestricted = isBatteryUnrestricted(context)
@@ -292,6 +296,7 @@ fun ExpenseTrackerApp(
                             val badge = when (tab) {
                                 AppTab.OVERVIEW -> "◔"
                                 AppTab.TIMELINE -> if (needsReviewCount > 0) "$needsReviewCount" else "☰"
+                                AppTab.STORAGE -> "⛁"
                                 AppTab.SETUP -> if (notifEnabled) "✓" else "!"
                             }
                             Text(badge, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -331,11 +336,18 @@ fun ExpenseTrackerApp(
                     transactions = walletTransactions,
                     selectedCategory = selectedCategory,
                     onCategorySelect = { selectedCategory = it },
+                    selectedMethod = selectedMethod,
+                    onMethodSelect = { selectedMethod = it },
                     onlyNeedsReview = onlyNeedsReview,
                     onToggleNeedsReview = { onlyNeedsReview = it },
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
                     onExpenseClick = { editingExpense = it }
+                )
+
+                AppTab.STORAGE -> StorageTab(
+                    context = context,
+                    localStats = localStats
                 )
 
                 AppTab.SETUP -> SetupTab(
@@ -760,15 +772,22 @@ private fun TimelineTab(
     transactions: List<ExpenseRecord>,
     selectedCategory: String,
     onCategorySelect: (String) -> Unit,
+    selectedMethod: String,
+    onMethodSelect: (String) -> Unit,
     onlyNeedsReview: Boolean,
     onToggleNeedsReview: (Boolean) -> Unit,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onExpenseClick: (ExpenseRecord) -> Unit
 ) {
-    val filtered = remember(transactions, selectedCategory, onlyNeedsReview, searchQuery) {
+    val filtered = remember(transactions, selectedCategory, selectedMethod, onlyNeedsReview, searchQuery) {
         transactions.filter { tx ->
             val catOk = selectedCategory == "All" || tx.category == selectedCategory
+            val methodOk = when (selectedMethod) {
+                "All" -> true
+                "Card" -> tx.paymentMethod.contains("Card", ignoreCase = true)
+                else -> tx.paymentMethod.equals(selectedMethod, ignoreCase = true)
+            }
             val statusOk = !onlyNeedsReview || tx.status == "needs_review"
             val q = searchQuery.trim()
             val queryOk = q.isBlank() ||
@@ -776,8 +795,9 @@ private fun TimelineTab(
                 tx.category.contains(q, ignoreCase = true) ||
                 tx.upiId.contains(q, ignoreCase = true) ||
                 tx.appName.contains(q, ignoreCase = true) ||
+                tx.paymentMethod.contains(q, ignoreCase = true) ||
                 tx.note.contains(q, ignoreCase = true)
-            catOk && statusOk && queryOk
+            catOk && methodOk && statusOk && queryOk
         }
     }
 
@@ -805,11 +825,20 @@ private fun TimelineTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                label = { Text("Search merchant, UPI ID, app...") },
+                label = { Text("Search merchant, card, bank, UPI ID...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("All", "UPI", "Credit Card", "Debit Card", "Cash")) { method ->
+                    FilterChip(
+                        selected = selectedMethod == method,
+                        onClick = { onMethodSelect(method) },
+                        label = { Text(if (method == "All") "All Methods" else method) }
+                    )
+                }
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
@@ -903,6 +932,29 @@ private fun ExpenseRowCard(tx: ExpenseRecord, onClick: () -> Unit) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (tx.paymentMethod.isNotBlank()) {
+                            val pmLower = tx.paymentMethod.lowercase(Locale.ROOT)
+                            val pmBg = when {
+                                "credit" in pmLower -> Color(0xFFF3E8FF)
+                                "debit" in pmLower -> Color(0xFFDBEAFE)
+                                pmLower == "upi" -> MintPrimary.copy(alpha = 0.14f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val pmFg = when {
+                                "credit" in pmLower -> Color(0xFF7E22CE)
+                                "debit" in pmLower -> Color(0xFF1D4ED8)
+                                pmLower == "upi" -> MintDark
+                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(pmBg)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(tx.paymentMethod, color = pmFg, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         if (tx.status == "needs_review") {
                             Box(
                                 modifier = Modifier
@@ -959,6 +1011,144 @@ private fun CategoryBadge(category: String) {
         contentAlignment = Alignment.Center
     ) {
         Text(glyph, fontSize = 18.sp)
+    }
+}
+
+@Composable
+private fun StorageTab(
+    context: Context,
+    localStats: LocalStorageStats
+) {
+    val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("expense", Context.MODE_PRIVATE) }
+    val userEmail = prefs.getString("user_email", null).orEmpty()
+    val isSignedIn = SyncManager.isConfigured(context) && SyncManager.isSignedIn(context)
+
+    var cloudStats by remember { mutableStateOf<CloudStorageStats?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    fun refreshCloud() {
+        if (!isSignedIn) return
+        scope.launch {
+            loading = true
+            cloudStats = withContext(Dispatchers.IO) { SyncManager.fetchCloudStorageStats(context) }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(isSignedIn) {
+        if (isSignedIn) refreshCloud()
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("On-Device SQLite Storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "Stored privately on your phone in expenses.db",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Database file size", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text(formatBytes(localStats.dbBytes), fontWeight = FontWeight.ExtraBold, color = MintPrimary)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Stored transactions", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("${localStats.transactionsCount}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Merchant rules", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("${localStats.rulesCount}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Pending cloud upload", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("${localStats.pendingSyncCount}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Debug raw alerts", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("${localStats.logsCount} / 25", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Cloud Database (Supabase)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        if (isSignedIn) {
+                            TextButton(enabled = !loading, onClick = { refreshCloud() }) {
+                                Text(if (loading) "Loading..." else "Refresh")
+                            }
+                        }
+                    }
+                    if (!isSignedIn) {
+                        Text(
+                            "Sign in from the Setup tab to view cloud database storage usage.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    } else {
+                        val cs = cloudStats
+                        if (cs?.error != null) {
+                            Text(cs.error, style = MaterialTheme.typography.bodySmall, color = AmberReview)
+                        } else if (cs != null) {
+                            val pct = if (cs.dbQuotaBytes > 0) (cs.dbTotalBytes.toFloat() / cs.dbQuotaBytes.toFloat()).coerceIn(0.01f, 1f) else 0f
+                            Text(
+                                "${formatBytes(cs.dbTotalBytes)} used of ${formatBytes(cs.dbQuotaBytes)} (${"%.2f".format(pct * 100)}%)",
+                                fontWeight = FontWeight.Bold
+                            )
+                            LinearProgressIndicator(
+                                progress = { pct },
+                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+                                color = MintPrimary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Your cloud transactions", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                Text("${cs.myTransactionsCount}", fontWeight = FontWeight.Bold)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Your cloud data footprint", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                Text(formatBytes(cs.myEstimatedBytes), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Account Privacy & Sharing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        if (userEmail.isNotBlank())
+                            "Signed in as $userEmail. Supabase Row Level Security (RLS) isolates your data — anyone else who installs this app and signs up with their own email cannot see your expenses."
+                        else
+                            "Supabase Row Level Security (RLS) isolates each user's transactions by account. Users who sign up with their own email cannot see your data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1109,8 +1299,8 @@ private fun SetupTab(
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
                             "GPay ₹250" to "Paid ₹250 to Swiggy via Google Pay",
-                            "PhonePe ₹1,450" to "Paid ₹1,450.00 to IndianOil Petrol Pump via UPI",
-                            "HDFC SMS" to "Amt Sent Rs.499.00 from HDFC Bank A/C *1234 to VPA zomato@icici on 08-12-26",
+                            "Yes Bank CC" to "INR 386.40 spent on YES BANK Credit Card ending 4521 at Zomato",
+                            "ICICI DC" to "Rs 500.00 debited from ICICI Debit Card XX8899 at Shell",
                             "Unknown UPI" to "Paid ₹320 to ramesh@okaxis via Paytm"
                         ).forEach { (label, sample) ->
                             AssistChip(onClick = { testText = sample }, label = { Text(label) })
@@ -1298,7 +1488,10 @@ private fun SetupTab(
                                             authBusy = true
                                             val (t, msg) = requestAuth(false)
                                             if (t != null) {
-                                                prefs.edit().putString("access_token", t).apply()
+                                                prefs.edit()
+                                                    .putString("access_token", t)
+                                                    .putString("user_email", email.trim())
+                                                    .apply()
                                                 token = t
                                                 val res = withContext(Dispatchers.IO) { SyncManager.syncBlocking(context, pullRemote = true) }
                                                 syncStatus = res.error ?: "$msg · Synced (${res.pushed} pushed, ${res.pulled} fetched)"
@@ -1317,7 +1510,10 @@ private fun SetupTab(
                                             authBusy = true
                                             val (t, msg) = requestAuth(true)
                                             if (t != null) {
-                                                prefs.edit().putString("access_token", t).apply()
+                                                prefs.edit()
+                                                    .putString("access_token", t)
+                                                    .putString("user_email", email.trim())
+                                                    .apply()
                                                 token = t
                                                 SyncManager.syncAsync(context)
                                             }
@@ -1343,7 +1539,7 @@ private fun SetupTab(
                                     }
                                 ) { Text("Sync now") }
                                 OutlinedButton(onClick = {
-                                    prefs.edit().remove("access_token").remove("refresh_token").apply()
+                                    prefs.edit().remove("access_token").remove("refresh_token").remove("user_email").apply()
                                     token = null
                                     syncStatus = "Signed out"
                                 }) { Text("Sign out") }
@@ -1555,6 +1751,7 @@ private fun bucketFor(tx: ExpenseRecord): WalletBucket {
     val src = tx.source.lowercase(Locale.ROOT)
     return when {
         src == "cash" || src == "manual" || method == "cash" -> WalletBucket.CASH
+        "card" in method || method == "net banking" || method == "bank" || src in setOf("card_alert", "bank_alert", "net_banking") -> WalletBucket.BANK
         method == "upi" || src == "notification" -> WalletBucket.UPI
         else -> WalletBucket.BANK
     }
@@ -1611,6 +1808,13 @@ private fun formatInr(amount: Double): String {
     val fmt = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
     fmt.maximumFractionDigits = if (amount % 1.0 == 0.0) 0 else 2
     return fmt.format(amount)
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    if (bytes < 1024L) return "$bytes B"
+    if (bytes < 1024L * 1024L) return "${"%.1f".format(bytes / 1024.0)} KB"
+    return "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
 }
 
 private fun compactInr(amount: Double): String {

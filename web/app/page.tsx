@@ -18,8 +18,17 @@ type Tx = {
   status: string;
 };
 
+type StorageStats = {
+  my_transactions_count: number;
+  my_rules_count: number;
+  my_estimated_bytes: number;
+  db_total_bytes: number;
+  db_quota_bytes: number;
+};
+
 type PeriodKey = 'week' | 'month' | '30d' | 'all';
-type WalletFilter = 'all' | 'upi' | 'bank' | 'cash';
+type WalletFilter = 'all' | 'upi' | 'card' | 'cash';
+type NavSection = 'overview' | 'transactions' | 'storage';
 
 const CATEGORIES = [
   'Food & Groceries',
@@ -53,9 +62,16 @@ function formatInr(val: number, maxDecimals = 0): string {
   return `₹${val.toLocaleString('en-IN', { maximumFractionDigits: maxDecimals })}`;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 KB';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function formatDbError(msg: string): string {
   if (msg.toLowerCase().includes('permission denied')) {
-    return `${msg} — Run the updated web/supabase/schema.sql (including the GRANT statements) in your Supabase SQL Editor.`;
+    return `${msg} — Run the updated web/supabase/schema.sql (including GRANT statements) in your Supabase SQL Editor.`;
   }
   return msg;
 }
@@ -64,8 +80,20 @@ function getWalletBucket(tx: Tx): WalletFilter {
   const method = (tx.payment_method || '').toLowerCase();
   const src = (tx.source || '').toLowerCase();
   if (src === 'cash' || src === 'manual' || method === 'cash') return 'cash';
+  // Always classify cards & bank transfers BEFORE checking notification source,
+  // because card SMS notifications from Google Messages arrive with source="notification".
+  if (
+    method.includes('card') ||
+    method === 'net banking' ||
+    method === 'bank' ||
+    src === 'card_alert' ||
+    src === 'bank_alert' ||
+    src === 'net_banking'
+  ) {
+    return 'card';
+  }
   if (method === 'upi' || src === 'notification') return 'upi';
-  return 'bank';
+  return 'card';
 }
 
 function formatDayHeading(iso: string): string {
@@ -184,6 +212,8 @@ export default function Home() {
   const [message, setMessage] = useState('');
 
   const [dark, setDark] = useState(false);
+  const [navSection, setNavSection] = useState<NavSection>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [amount, setAmount] = useState('');
   const [merchant, setMerchant] = useState('');
@@ -193,9 +223,14 @@ export default function Home() {
   const [period, setPeriod] = useState<PeriodKey>('month');
   const [wallet, setWallet] = useState<WalletFilter>('all');
   const [filterCategory, setFilterCategory] = useState('All');
+  const [filterMethod, setFilterMethod] = useState('All');
   const [onlyReview, setOnlyReview] = useState(false);
   const [search, setSearch] = useState('');
   const [hoveredCat, setHoveredCat] = useState<string | null>(null);
+
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+  const [storageError, setStorageError] = useState('');
+  const [storageLoading, setStorageLoading] = useState(false);
 
   useEffect(() => {
     if ('serviceWorker' in navigator) {
@@ -219,9 +254,31 @@ export default function Home() {
     else setRows((data as Tx[]) || []);
   }, [session]);
 
+  const loadStorageStats = useCallback(async () => {
+    if (!session) return;
+    setStorageLoading(true);
+    setStorageError('');
+    const { data, error } = await db.rpc('get_storage_stats');
+    setStorageLoading(false);
+    if (error) {
+      setStorageError(
+        'Run the updated web/supabase/schema.sql in Supabase SQL Editor to see live database size.'
+      );
+      setStorageStats(null);
+    } else if (data) {
+      setStorageStats(data as StorageStats);
+    }
+  }, [session]);
+
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (navSection === 'storage') {
+      loadStorageStats();
+    }
+  }, [navSection, loadStorageStats]);
 
   const periodRows = useMemo(() => {
     const now = new Date();
@@ -244,15 +301,18 @@ export default function Home() {
   const walletTotals = useMemo(() => {
     let all = 0;
     let upi = 0;
-    let bank = 0;
+    let card = 0;
+    let creditCard = 0;
+    let debitCard = 0;
     let cash = 0;
     let upiCount = 0;
-    let bankCount = 0;
+    let cardCount = 0;
     let cashCount = 0;
     for (const r of periodRows) {
       const amt = Number(r.amount);
       all += amt;
       const b = getWalletBucket(r);
+      const m = (r.payment_method || '').toLowerCase();
       if (b === 'upi') {
         upi += amt;
         upiCount++;
@@ -260,18 +320,22 @@ export default function Home() {
         cash += amt;
         cashCount++;
       } else {
-        bank += amt;
-        bankCount++;
+        card += amt;
+        cardCount++;
+        if (m.includes('credit')) creditCard += amt;
+        else if (m.includes('debit')) debitCard += amt;
       }
     }
     return {
       all,
       upi,
-      bank,
+      card,
+      creditCard,
+      debitCard,
       cash,
       allCount: periodRows.length,
       upiCount,
-      bankCount,
+      cardCount,
       cashCount,
     };
   }, [periodRows]);
@@ -349,14 +413,19 @@ export default function Home() {
     const q = search.trim().toLowerCase();
     return walletRows.filter((r) => {
       if (filterCategory !== 'All' && r.category !== filterCategory) return false;
+      if (filterMethod !== 'All') {
+        const pm = (r.payment_method || '').toLowerCase();
+        if (filterMethod === 'Card' && !pm.includes('card')) return false;
+        else if (filterMethod !== 'Card' && pm !== filterMethod.toLowerCase()) return false;
+      }
       if (onlyReview && r.status !== 'needs_review') return false;
       if (q) {
-        const hay = `${r.merchant || ''} ${r.upi_id || ''} ${r.category} ${r.app_name || ''} ${r.note || ''}`.toLowerCase();
+        const hay = `${r.merchant || ''} ${r.upi_id || ''} ${r.category} ${r.app_name || ''} ${r.payment_method || ''} ${r.note || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [walletRows, filterCategory, onlyReview, search]);
+  }, [walletRows, filterCategory, filterMethod, onlyReview, search]);
 
   const groupedByDay = useMemo(() => {
     const groups = new Map<string, { heading: string; total: number; items: Tx[] }>();
@@ -396,6 +465,11 @@ export default function Home() {
     if (!target) return null;
     return categorySummary.find((c) => c.category === target) || null;
   }, [hoveredCat, filterCategory, categorySummary]);
+
+  const approxLocalBytes = useMemo(
+    () => rows.reduce((sum, r) => sum + JSON.stringify(r).length + 64, 0),
+    [rows]
+  );
 
   async function auth(kind: 'signIn' | 'signUp') {
     setBusy(true);
@@ -479,12 +553,12 @@ export default function Home() {
               <div className="brandMark">₹</div>
               <div>
                 <div className="brandTitle">SpendFlow</div>
-                <div className="brandSub">Automatic UPI &amp; Expense Tracker</div>
+                <div className="brandSub">Automatic UPI &amp; Card Expense Tracker</div>
               </div>
             </div>
             <h1>Welcome back</h1>
             <p className="mutedText">
-              Track GPay, PhonePe, Paytm &amp; bank payments automatically across Android and Web.
+              Track GPay, PhonePe, Paytm &amp; credit/debit card payments automatically in your private account.
             </p>
             <label className="field">
               <span>Email</span>
@@ -521,480 +595,678 @@ export default function Home() {
 
   const reviewCount = walletRows.filter((r) => r.status === 'needs_review').length;
 
-  return (
-    <div className={dark ? 'appRoot dark' : 'appRoot'}>
-      <nav className="topNav">
-        <div className="topNavInner">
-          <div className="brandRow">
-            <div className="brandMark">₹</div>
-            <div>
-              <div className="brandTitle">SpendFlow</div>
-              <div className="brandSub">Smart UPI &amp; Expense Overview</div>
-            </div>
-          </div>
-
-          <div className="periodPills">
-            {(
-              [
-                ['week', 'This Week'],
-                ['month', 'This Month'],
-                ['30d', '30 Days'],
-                ['all', 'All Time'],
-              ] as [PeriodKey, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`pillBtn ${period === key ? 'active' : ''}`}
-                onClick={() => setPeriod(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="navRight">
-            <button
-              type="button"
-              className="btnGhost iconBtn"
-              onClick={() => setDark(!dark)}
-              title="Toggle theme"
-            >
-              {dark ? '☀ Light' : '☾ Dark'}
-            </button>
-            <button
-              type="button"
-              className="btnPrimary"
-              onClick={() => setShowAddModal(true)}
-            >
-              + Add Expense
-            </button>
-            <button
-              type="button"
-              className="btnGhost"
-              onClick={() => db.auth.signOut()}
-            >
-              Sign out
-            </button>
-          </div>
+  const timelineSection = (
+    <section className="card">
+      <div className="timelineHeader">
+        <div>
+          <h2>Transactions ({filteredRows.length})</h2>
+          <p className="mutedText">
+            Grouped by day · Shows bank/card issuer &amp; payment method
+          </p>
         </div>
-      </nav>
-
-      <main className="pageWrap">
-        {message && (
-          <div className="toastBanner">
-            <span>{message}</span>
-            <button type="button" onClick={() => setMessage('')}>
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Spendee-inspired Wallets Strip */}
-        <section className="walletsGrid">
+        <div className="toolbarControls">
+          <input
+            className="searchField"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search merchant, card, bank, UPI..."
+          />
+          <select
+            className="selectField"
+            value={filterMethod}
+            onChange={(e) => setFilterMethod(e.target.value)}
+          >
+            <option value="All">All methods</option>
+            <option value="UPI">UPI</option>
+            <option value="Credit Card">Credit Card</option>
+            <option value="Debit Card">Debit Card</option>
+            <option value="Card">All Cards</option>
+            <option value="Cash">Cash</option>
+          </select>
+          <select
+            className="selectField"
+            value={filterCategory}
+            onChange={(e) => setFilterCategory(e.target.value)}
+          >
+            <option value="All">All categories</option>
+            {CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
-            className={`walletCard hero ${wallet === 'all' ? 'selected' : ''}`}
-            onClick={() => setWallet('all')}
+            className={`pillBtn ${onlyReview ? 'activeAmber' : ''}`}
+            onClick={() => setOnlyReview(!onlyReview)}
           >
-            <div className="walletTop">
-              <span className="walletLabel">All Wallets</span>
-              <span className="walletBadge">{walletTotals.allCount} txns</span>
-            </div>
-            <strong className="walletAmount">{formatInr(walletTotals.all, 2)}</strong>
-            <span className="walletHint">Combined spending</span>
+            Needs review ({reviewCount})
           </button>
-
-          <button
-            type="button"
-            className={`walletCard ${wallet === 'upi' ? 'selected' : ''}`}
-            onClick={() => setWallet(wallet === 'upi' ? 'all' : 'upi')}
-          >
-            <div className="walletTop">
-              <span className="walletLabel">UPI &amp; Apps</span>
-              <span className="walletBadge mint">{walletTotals.upiCount} txns</span>
-            </div>
-            <strong className="walletAmount">{formatInr(walletTotals.upi, 2)}</strong>
-            <span className="walletHint">GPay · PhonePe · Paytm</span>
+          <button type="button" className="btnGhost" onClick={load}>
+            Refresh
           </button>
+        </div>
+      </div>
 
-          <button
-            type="button"
-            className={`walletCard ${wallet === 'bank' ? 'selected' : ''}`}
-            onClick={() => setWallet(wallet === 'bank' ? 'all' : 'bank')}
-          >
-            <div className="walletTop">
-              <span className="walletLabel">Bank &amp; Cards</span>
-              <span className="walletBadge blue">{walletTotals.bankCount} txns</span>
-            </div>
-            <strong className="walletAmount">{formatInr(walletTotals.bank, 2)}</strong>
-            <span className="walletHint">SMS &amp; card alerts</span>
-          </button>
-
-          <button
-            type="button"
-            className={`walletCard ${wallet === 'cash' ? 'selected' : ''}`}
-            onClick={() => setWallet(wallet === 'cash' ? 'all' : 'cash')}
-          >
-            <div className="walletTop">
-              <span className="walletLabel">Cash &amp; Manual</span>
-              <span className="walletBadge amber">{walletTotals.cashCount} txns</span>
-            </div>
-            <strong className="walletAmount">{formatInr(walletTotals.cash, 2)}</strong>
-            <span className="walletHint">Voice &amp; manual entries</span>
-          </button>
-        </section>
-
-        {/* Analytics Section: Donut Chart + Category Breakdown + Cashflow Trend */}
-        <section className="analyticsGrid">
-          <div className="card">
-            <div className="cardHead">
-              <div>
-                <h2>Spending by Category</h2>
-                <p className="mutedText">Tap any slice or category to filter</p>
+      {groupedByDay.length === 0 ? (
+        <div className="emptyState">
+          No transactions match your current filters.
+        </div>
+      ) : (
+        <div className="dayGroups">
+          {groupedByDay.map((group) => (
+            <div className="dayGroup" key={group.key}>
+              <div className="dayHeading">
+                <span>{group.heading}</span>
+                <strong className="dayTotal">
+                  -{formatInr(group.total, 2)}
+                </strong>
               </div>
-              {filterCategory !== 'All' && (
-                <button
-                  type="button"
-                  className="btnSmallGhost"
-                  onClick={() => setFilterCategory('All')}
-                >
-                  Clear filter ({filterCategory})
-                </button>
-              )}
-            </div>
-
-            {categorySummary.length === 0 ? (
-              <div className="emptyState">
-                No expenses recorded for this wallet &amp; period yet.
-              </div>
-            ) : (
-              <div className="donutLayout">
-                <div className="donutBox">
-                  <svg viewBox="0 0 180 180" className="donutSvg">
-                    <circle
-                      cx="90"
-                      cy="90"
-                      r="72"
-                      fill="none"
-                      stroke="var(--ring-track)"
-                      strokeWidth="22"
-                    />
-                    {donutSegments.map((seg) => {
-                      const isDimmed =
-                        (hoveredCat && hoveredCat !== seg.category) ||
-                        (filterCategory !== 'All' &&
-                          !hoveredCat &&
-                          filterCategory !== seg.category);
-                      return (
-                        <circle
-                          key={seg.category}
-                          cx="90"
-                          cy="90"
-                          r="72"
-                          fill="none"
-                          stroke={seg.color}
-                          strokeWidth={
-                            hoveredCat === seg.category ||
-                            filterCategory === seg.category
-                              ? '26'
-                              : '22'
-                          }
-                          strokeDasharray={seg.dashArray}
-                          strokeDashoffset={seg.dashOffset}
-                          strokeLinecap="round"
-                          transform="rotate(-90 90 90)"
+              <div className="txList">
+                {group.items.map((r) => {
+                  const meta = CATEGORY_META[r.category] || CATEGORY_META.Other;
+                  const methodLower = (r.payment_method || '').toLowerCase();
+                  const methodBadgeClass = methodLower.includes('credit')
+                    ? 'methodBadge credit'
+                    : methodLower.includes('debit')
+                    ? 'methodBadge debit'
+                    : methodLower === 'upi'
+                    ? 'methodBadge upi'
+                    : 'methodBadge';
+                  return (
+                    <div className="txRow" key={r.id}>
+                      <div className="txMain">
+                        <span
+                          className="catIconCircle"
                           style={{
-                            opacity: isDimmed ? 0.3 : 1,
-                            cursor: 'pointer',
-                            transition: 'all 0.2s ease',
+                            color: meta.color,
+                            background: meta.bg,
                           }}
-                          onMouseEnter={() => setHoveredCat(seg.category)}
-                          onMouseLeave={() => setHoveredCat(null)}
-                          onClick={() =>
-                            setFilterCategory(
-                              filterCategory === seg.category
-                                ? 'All'
-                                : seg.category
-                            )
-                          }
-                        />
-                      );
-                    })}
-                  </svg>
-                  <div className="donutCenter">
-                    <span className="donutCenterLabel">
-                      {activeCategoryData
-                        ? activeCategoryData.category
-                        : 'Total Spent'}
-                    </span>
-                    <strong className="donutCenterValue">
-                      {formatInr(
-                        activeCategoryData
-                          ? activeCategoryData.total
-                          : totalSpent
-                      )}
-                    </strong>
-                    {activeCategoryData && (
-                      <span className="donutCenterPct">
-                        {Math.round(activeCategoryData.pct)}% of total
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="catLegend">
-                  {categorySummary.map((item) => {
-                    const meta =
-                      CATEGORY_META[item.category] || CATEGORY_META.Other;
-                    const active = filterCategory === item.category;
-                    return (
-                      <button
-                        type="button"
-                        key={item.category}
-                        className={`catRow ${active ? 'active' : ''}`}
-                        onMouseEnter={() => setHoveredCat(item.category)}
-                        onMouseLeave={() => setHoveredCat(null)}
-                        onClick={() =>
-                          setFilterCategory(active ? 'All' : item.category)
-                        }
-                      >
-                        <div className="catLeft">
-                          <span
-                            className="catIconCircle"
-                            style={{ color: meta.color, background: meta.bg }}
-                          >
-                            <CategoryGlyph category={item.category} />
-                          </span>
-                          <div>
-                            <div className="catName">{item.category}</div>
-                            <div className="catMeta">
-                              {item.count} payment{item.count === 1 ? '' : 's'}
-                            </div>
+                        >
+                          <CategoryGlyph category={r.category} />
+                        </span>
+                        <div className="txDetails">
+                          <div className="txTitleRow">
+                            <strong>{r.merchant || r.note || 'Payment'}</strong>
+                            {r.payment_method && (
+                              <span className={methodBadgeClass}>
+                                {r.payment_method}
+                              </span>
+                            )}
+                            {r.status === 'needs_review' && (
+                              <span className="reviewBadge">Needs review</span>
+                            )}
+                          </div>
+                          <div className="txSub">
+                            <span>{r.app_name || r.source}</span>
+                            {r.upi_id && <span>· {r.upi_id}</span>}
+                            <span>
+                              ·{' '}
+                              {new Date(r.occurred_at).toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
                           </div>
                         </div>
-                        <div className="catRight">
-                          <strong>{formatInr(item.total)}</strong>
-                          <span>{Math.round(item.pct)}%</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="sideColumn">
-            <div className="card">
-              <div className="cardHead">
-                <div>
-                  <h2>Last 7 Days</h2>
-                  <p className="mutedText">Daily spending rhythm</p>
-                </div>
-              </div>
-              <div className="barChart">
-                {dailyBars.map((d) => {
-                  const heightPct = Math.max(
-                    6,
-                    Math.round((d.total / maxDaily) * 100)
-                  );
-                  return (
-                    <div className="barCol" key={d.key}>
-                      <span className="barVal">
-                        {d.total > 0 ? formatInr(d.total) : ''}
-                      </span>
-                      <div className="barSlot">
-                        <div
-                          className={`barStick ${d.total > 0 ? 'filled' : ''}`}
-                          style={{ height: `${heightPct}%` }}
-                        />
                       </div>
-                      <span className="barLbl">{d.label}</span>
+
+                      <div className="txControls">
+                        <select
+                          className="inlineCatSelect"
+                          value={r.category}
+                          onChange={(e) => updateCategory(r, e.target.value)}
+                        >
+                          {CATEGORIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                        <strong className="expenseAmt txAmount">
+                          -{formatInr(Number(r.amount), 2)}
+                        </strong>
+                        <button
+                          type="button"
+                          className="deleteIconBtn"
+                          onClick={() => removeTx(r.id)}
+                          title="Delete transaction"
+                        >
+                          ✕
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </div>
             </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
 
-            <div className="card">
-              <div className="cardHead">
-                <div>
-                  <h2>Top Merchants</h2>
-                  <p className="mutedText">Where your money goes most</p>
+  return (
+    <div className={dark ? 'appRoot dark' : 'appRoot'}>
+      <div className="shellLayout">
+        <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
+          <div className="sidebarBrand">
+            <div className="brandRow">
+              <div className="brandMark">₹</div>
+              <div>
+                <div className="brandTitle">SpendFlow</div>
+                <div className="brandSub">Personal Finance</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="mobileCloseBtn"
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className="sidebarNav">
+            <button
+              type="button"
+              className={`sideNavItem ${navSection === 'overview' ? 'active' : ''}`}
+              onClick={() => {
+                setNavSection('overview');
+                setMobileMenuOpen(false);
+              }}
+            >
+              <span>◔</span>
+              <span>Overview</span>
+            </button>
+            <button
+              type="button"
+              className={`sideNavItem ${navSection === 'transactions' ? 'active' : ''}`}
+              onClick={() => {
+                setNavSection('transactions');
+                setMobileMenuOpen(false);
+              }}
+            >
+              <span>☰</span>
+              <span>Transactions</span>
+              <span className="sideCount">{rows.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`sideNavItem ${navSection === 'storage' ? 'active' : ''}`}
+              onClick={() => {
+                setNavSection('storage');
+                setMobileMenuOpen(false);
+              }}
+            >
+              <span>⛁</span>
+              <span>Database Storage</span>
+            </button>
+          </div>
+
+          <div className="sidebarFooter">
+            <div className="userCard">
+              <div className="userLabel">Private Account (RLS)</div>
+              <div className="userEmail">{session.user.email}</div>
+            </div>
+            <button
+              type="button"
+              className="btnGhost fullBtn"
+              onClick={() => db.auth.signOut()}
+            >
+              Sign out
+            </button>
+          </div>
+        </aside>
+
+        <div className="mainArea">
+          <nav className="topNav">
+            <div className="topNavInner">
+              <div className="navLeft">
+                <button
+                  type="button"
+                  className="btnGhost hamburgerBtn"
+                  onClick={() => setMobileMenuOpen(true)}
+                >
+                  ☰ Menu
+                </button>
+                <div className="periodPills">
+                  {(
+                    [
+                      ['week', 'This Week'],
+                      ['month', 'This Month'],
+                      ['30d', '30 Days'],
+                      ['all', 'All Time'],
+                    ] as [PeriodKey, string][]
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`pillBtn ${period === key ? 'active' : ''}`}
+                      onClick={() => setPeriod(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
-              {topMerchants.length === 0 ? (
-                <p className="mutedText">No merchants yet.</p>
-              ) : (
-                <div className="merchantStack">
-                  {topMerchants.map((m) => {
-                    const meta =
-                      CATEGORY_META[m.category] || CATEGORY_META.Other;
+
+              <div className="navRight">
+                <button
+                  type="button"
+                  className="btnGhost"
+                  onClick={() => setDark(!dark)}
+                  title="Toggle theme"
+                >
+                  {dark ? '☀ Light' : '☾ Dark'}
+                </button>
+                <button
+                  type="button"
+                  className="btnPrimary"
+                  onClick={() => setShowAddModal(true)}
+                >
+                  + Add Expense
+                </button>
+              </div>
+            </div>
+          </nav>
+
+          <main className="pageWrap">
+            {message && (
+              <div className="toastBanner">
+                <span>{message}</span>
+                <button type="button" onClick={() => setMessage('')}>
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {navSection === 'storage' ? (
+              <section className="storageGrid">
+                <div className="card">
+                  <div className="cardHead">
+                    <div>
+                      <h2>Database Storage Usage</h2>
+                      <p className="mutedText">
+                        Supabase PostgreSQL database &amp; your account footprint
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btnGhost"
+                      onClick={loadStorageStats}
+                      disabled={storageLoading}
+                    >
+                      {storageLoading ? 'Refreshing...' : 'Refresh'}
+                    </button>
+                  </div>
+
+                  {storageError && (
+                    <p className="bannerMsg amberNote">{storageError}</p>
+                  )}
+
+                  {(() => {
+                    const totalDb = storageStats?.db_total_bytes ?? 0;
+                    const quota = storageStats?.db_quota_bytes ?? 524_288_000;
+                    const pct =
+                      totalDb > 0
+                        ? Math.min(100, Math.max(1, (totalDb / quota) * 100))
+                        : 0;
+                    const myCount = storageStats?.my_transactions_count ?? rows.length;
+                    const myRules = storageStats?.my_rules_count ?? 0;
+                    const myBytes =
+                      storageStats?.my_estimated_bytes ?? approxLocalBytes;
                     return (
-                      <div className="merchantLine" key={m.name}>
-                        <div className="catLeft">
-                          <span
-                            className="catIconCircle sm"
-                            style={{ color: meta.color, background: meta.bg }}
-                          >
-                            <CategoryGlyph category={m.category} />
-                          </span>
-                          <div>
-                            <div className="catName">{m.name}</div>
-                            <div className="catMeta">
-                              {m.count} txn{m.count === 1 ? '' : 's'} ·{' '}
-                              {m.category}
-                            </div>
+                      <div className="storageBody">
+                        <div className="quotaBox">
+                          <div className="quotaTop">
+                            <strong>
+                              {totalDb > 0
+                                ? `${formatBytes(totalDb)} used of ${formatBytes(quota)}`
+                                : 'Run schema.sql RPC for exact DB size'}
+                            </strong>
+                            <span>
+                              {totalDb > 0 ? `${pct.toFixed(2)}%` : '500 MB Free Tier'}
+                            </span>
+                          </div>
+                          <div className="quotaTrack">
+                            <div
+                              className="quotaFill"
+                              style={{ width: `${pct}%` }}
+                            />
                           </div>
                         </div>
-                        <strong className="expenseAmt">
-                          -{formatInr(m.total)}
-                        </strong>
+
+                        <div className="storageStatsRow">
+                          <div className="statMini">
+                            <span>Your Transactions</span>
+                            <strong>{myCount}</strong>
+                          </div>
+                          <div className="statMini">
+                            <span>Your Merchant Rules</span>
+                            <strong>{myRules}</strong>
+                          </div>
+                          <div className="statMini">
+                            <span>Your Row Data Size</span>
+                            <strong>{formatBytes(myBytes)}</strong>
+                          </div>
+                        </div>
                       </div>
                     );
-                  })}
+                  })()}
                 </div>
-              )}
-            </div>
-          </div>
-        </section>
 
-        {/* Transactions Daily Timeline */}
-        <section className="card">
-          <div className="timelineHeader">
-            <div>
-              <h2>Transactions ({filteredRows.length})</h2>
-              <p className="mutedText">
-                Grouped by day · Re-categorize any item to teach auto-rules
-              </p>
-            </div>
-            <div className="toolbarControls">
-              <input
-                className="searchField"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search merchant, UPI ID, app..."
-              />
-              <select
-                className="selectField"
-                value={filterCategory}
-                onChange={(e) => setFilterCategory(e.target.value)}
-              >
-                <option value="All">All categories</option>
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className={`pillBtn ${onlyReview ? 'activeAmber' : ''}`}
-                onClick={() => setOnlyReview(!onlyReview)}
-              >
-                Needs review ({reviewCount})
-              </button>
-              <button type="button" className="btnGhost" onClick={load}>
-                Refresh
-              </button>
-            </div>
-          </div>
-
-          {groupedByDay.length === 0 ? (
-            <div className="emptyState">
-              No transactions match your current filters.
-            </div>
-          ) : (
-            <div className="dayGroups">
-              {groupedByDay.map((group) => (
-                <div className="dayGroup" key={group.key}>
-                  <div className="dayHeading">
-                    <span>{group.heading}</span>
-                    <strong className="dayTotal">
-                      -{formatInr(group.total, 2)}
-                    </strong>
+                <div className="card">
+                  <div className="cardHead">
+                    <div>
+                      <h2>Account Isolation &amp; Sharing</h2>
+                      <p className="mutedText">
+                        How data stays private if you share this app
+                      </p>
+                    </div>
                   </div>
-                  <div className="txList">
-                    {group.items.map((r) => {
-                      const meta =
-                        CATEGORY_META[r.category] || CATEGORY_META.Other;
-                      return (
-                        <div className="txRow" key={r.id}>
-                          <div className="txMain">
-                            <span
-                              className="catIconCircle"
-                              style={{
-                                color: meta.color,
-                                background: meta.bg,
-                              }}
-                            >
-                              <CategoryGlyph category={r.category} />
-                            </span>
-                            <div className="txDetails">
-                              <div className="txTitleRow">
-                                <strong>
-                                  {r.merchant || r.note || 'Payment'}
-                                </strong>
-                                {r.status === 'needs_review' && (
-                                  <span className="reviewBadge">
-                                    Needs review
-                                  </span>
-                                )}
-                              </div>
-                              <div className="txSub">
-                                <span>{r.app_name || r.source}</span>
-                                {r.payment_method && (
-                                  <span>· {r.payment_method}</span>
-                                )}
-                                {r.upi_id && <span>· {r.upi_id}</span>}
-                                <span>
-                                  ·{' '}
-                                  {new Date(r.occurred_at).toLocaleTimeString(
-                                    'en-IN',
-                                    { hour: '2-digit', minute: '2-digit' }
-                                  )}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
+                  <div className="privacyList">
+                    <div className="privacyItem">
+                      <strong>Private per user account</strong>
+                      <p className="mutedText">
+                        Row Level Security (RLS) is active on{' '}
+                        <code>transactions</code> and <code>merchant_rules</code>.
+                        Signed in as <strong>{session.user.email}</strong> — other
+                        users who sign up with their own email cannot see your
+                        expenses, and you cannot see theirs.
+                      </p>
+                    </div>
+                    <div className="privacyItem">
+                      <strong>Shared project quota</strong>
+                      <p className="mutedText">
+                        Everyone using the same Supabase project shares the
+                        project&apos;s 500 MB Free Tier storage limit shown on the
+                        left.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            ) : navSection === 'transactions' ? (
+              timelineSection
+            ) : (
+              <>
+                <section className="walletsGrid">
+                  <button
+                    type="button"
+                    className={`walletCard hero ${wallet === 'all' ? 'selected' : ''}`}
+                    onClick={() => setWallet('all')}
+                  >
+                    <div className="walletTop">
+                      <span className="walletLabel">All Wallets</span>
+                      <span className="walletBadge">{walletTotals.allCount} txns</span>
+                    </div>
+                    <strong className="walletAmount">{formatInr(walletTotals.all, 2)}</strong>
+                    <span className="walletHint">Combined spending</span>
+                  </button>
 
-                          <div className="txControls">
-                            <select
-                              className="inlineCatSelect"
-                              value={r.category}
-                              onChange={(e) =>
-                                updateCategory(r, e.target.value)
-                              }
-                            >
-                              {CATEGORIES.map((c) => (
-                                <option key={c} value={c}>
-                                  {c}
-                                </option>
-                              ))}
-                            </select>
-                            <strong className="expenseAmt txAmount">
-                              -{formatInr(Number(r.amount), 2)}
+                  <button
+                    type="button"
+                    className={`walletCard ${wallet === 'upi' ? 'selected' : ''}`}
+                    onClick={() => setWallet(wallet === 'upi' ? 'all' : 'upi')}
+                  >
+                    <div className="walletTop">
+                      <span className="walletLabel">UPI &amp; Apps</span>
+                      <span className="walletBadge mint">{walletTotals.upiCount} txns</span>
+                    </div>
+                    <strong className="walletAmount">{formatInr(walletTotals.upi, 2)}</strong>
+                    <span className="walletHint">GPay · PhonePe · Paytm</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`walletCard ${wallet === 'card' ? 'selected' : ''}`}
+                    onClick={() => setWallet(wallet === 'card' ? 'all' : 'card')}
+                  >
+                    <div className="walletTop">
+                      <span className="walletLabel">Cards &amp; Bank</span>
+                      <span className="walletBadge blue">{walletTotals.cardCount} txns</span>
+                    </div>
+                    <strong className="walletAmount">{formatInr(walletTotals.card, 2)}</strong>
+                    <span className="walletHint">
+                      CC {formatInr(walletTotals.creditCard)} · DC {formatInr(walletTotals.debitCard)}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`walletCard ${wallet === 'cash' ? 'selected' : ''}`}
+                    onClick={() => setWallet(wallet === 'cash' ? 'all' : 'cash')}
+                  >
+                    <div className="walletTop">
+                      <span className="walletLabel">Cash &amp; Manual</span>
+                      <span className="walletBadge amber">{walletTotals.cashCount} txns</span>
+                    </div>
+                    <strong className="walletAmount">{formatInr(walletTotals.cash, 2)}</strong>
+                    <span className="walletHint">Voice &amp; manual entries</span>
+                  </button>
+                </section>
+
+                <section className="analyticsGrid">
+                  <div className="card">
+                    <div className="cardHead">
+                      <div>
+                        <h2>Spending by Category</h2>
+                        <p className="mutedText">Tap any slice or category to filter</p>
+                      </div>
+                      {filterCategory !== 'All' && (
+                        <button
+                          type="button"
+                          className="btnSmallGhost"
+                          onClick={() => setFilterCategory('All')}
+                        >
+                          Clear filter ({filterCategory})
+                        </button>
+                      )}
+                    </div>
+
+                    {categorySummary.length === 0 ? (
+                      <div className="emptyState">
+                        No expenses recorded for this wallet &amp; period yet.
+                      </div>
+                    ) : (
+                      <div className="donutLayout">
+                        <div className="donutBox">
+                          <svg viewBox="0 0 180 180" className="donutSvg">
+                            <circle
+                              cx="90"
+                              cy="90"
+                              r="72"
+                              fill="none"
+                              stroke="var(--ring-track)"
+                              strokeWidth="22"
+                            />
+                            {donutSegments.map((seg) => {
+                              const isDimmed =
+                                (hoveredCat && hoveredCat !== seg.category) ||
+                                (filterCategory !== 'All' &&
+                                  !hoveredCat &&
+                                  filterCategory !== seg.category);
+                              return (
+                                <circle
+                                  key={seg.category}
+                                  cx="90"
+                                  cy="90"
+                                  r="72"
+                                  fill="none"
+                                  stroke={seg.color}
+                                  strokeWidth={
+                                    hoveredCat === seg.category ||
+                                    filterCategory === seg.category
+                                      ? '26'
+                                      : '22'
+                                  }
+                                  strokeDasharray={seg.dashArray}
+                                  strokeDashoffset={seg.dashOffset}
+                                  strokeLinecap="round"
+                                  transform="rotate(-90 90 90)"
+                                  style={{
+                                    opacity: isDimmed ? 0.3 : 1,
+                                    cursor: 'pointer',
+                                    transition: 'all 0.2s ease',
+                                  }}
+                                  onMouseEnter={() => setHoveredCat(seg.category)}
+                                  onMouseLeave={() => setHoveredCat(null)}
+                                  onClick={() =>
+                                    setFilterCategory(
+                                      filterCategory === seg.category
+                                        ? 'All'
+                                        : seg.category
+                                    )
+                                  }
+                                />
+                              );
+                            })}
+                          </svg>
+                          <div className="donutCenter">
+                            <span className="donutCenterLabel">
+                              {activeCategoryData
+                                ? activeCategoryData.category
+                                : 'Total Spent'}
+                            </span>
+                            <strong className="donutCenterValue">
+                              {formatInr(
+                                activeCategoryData
+                                  ? activeCategoryData.total
+                                  : totalSpent
+                              )}
                             </strong>
-                            <button
-                              type="button"
-                              className="deleteIconBtn"
-                              onClick={() => removeTx(r.id)}
-                              title="Delete transaction"
-                            >
-                              ✕
-                            </button>
+                            {activeCategoryData && (
+                              <span className="donutCenterPct">
+                                {Math.round(activeCategoryData.pct)}% of total
+                              </span>
+                            )}
                           </div>
                         </div>
-                      );
-                    })}
+
+                        <div className="catLegend">
+                          {categorySummary.map((item) => {
+                            const meta =
+                              CATEGORY_META[item.category] || CATEGORY_META.Other;
+                            const active = filterCategory === item.category;
+                            return (
+                              <button
+                                type="button"
+                                key={item.category}
+                                className={`catRow ${active ? 'active' : ''}`}
+                                onMouseEnter={() => setHoveredCat(item.category)}
+                                onMouseLeave={() => setHoveredCat(null)}
+                                onClick={() =>
+                                  setFilterCategory(active ? 'All' : item.category)
+                                }
+                              >
+                                <div className="catLeft">
+                                  <span
+                                    className="catIconCircle"
+                                    style={{ color: meta.color, background: meta.bg }}
+                                  >
+                                    <CategoryGlyph category={item.category} />
+                                  </span>
+                                  <div>
+                                    <div className="catName">{item.category}</div>
+                                    <div className="catMeta">
+                                      {item.count} payment{item.count === 1 ? '' : 's'}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="catRight">
+                                  <strong>{formatInr(item.total)}</strong>
+                                  <span>{Math.round(item.pct)}%</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
+
+                  <div className="sideColumn">
+                    <div className="card">
+                      <div className="cardHead">
+                        <div>
+                          <h2>Last 7 Days</h2>
+                          <p className="mutedText">Daily spending rhythm</p>
+                        </div>
+                      </div>
+                      <div className="barChart">
+                        {dailyBars.map((d) => {
+                          const heightPct = Math.max(
+                            6,
+                            Math.round((d.total / maxDaily) * 100)
+                          );
+                          return (
+                            <div className="barCol" key={d.key}>
+                              <span className="barVal">
+                                {d.total > 0 ? formatInr(d.total) : ''}
+                              </span>
+                              <div className="barSlot">
+                                <div
+                                  className={`barStick ${d.total > 0 ? 'filled' : ''}`}
+                                  style={{ height: `${heightPct}%` }}
+                                />
+                              </div>
+                              <span className="barLbl">{d.label}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="card">
+                      <div className="cardHead">
+                        <div>
+                          <h2>Top Merchants</h2>
+                          <p className="mutedText">Where your money goes most</p>
+                        </div>
+                      </div>
+                      {topMerchants.length === 0 ? (
+                        <p className="mutedText">No merchants yet.</p>
+                      ) : (
+                        <div className="merchantStack">
+                          {topMerchants.map((m) => {
+                            const meta =
+                              CATEGORY_META[m.category] || CATEGORY_META.Other;
+                            return (
+                              <div className="merchantLine" key={m.name}>
+                                <div className="catLeft">
+                                  <span
+                                    className="catIconCircle sm"
+                                    style={{ color: meta.color, background: meta.bg }}
+                                  >
+                                    <CategoryGlyph category={m.category} />
+                                  </span>
+                                  <div>
+                                    <div className="catName">{m.name}</div>
+                                    <div className="catMeta">
+                                      {m.count} txn{m.count === 1 ? '' : 's'} ·{' '}
+                                      {m.category}
+                                    </div>
+                                  </div>
+                                </div>
+                                <strong className="expenseAmt">
+                                  -{formatInr(m.total)}
+                                </strong>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </section>
+
+                {timelineSection}
+              </>
+            )}
+          </main>
+        </div>
+      </div>
 
       {showAddModal && (
         <div

@@ -114,8 +114,14 @@ object TransactionParser {
 
         val upiId = extractUpiId(combined)
         val utr = extractUtr(combined)
-        val appName = detectAppName(packageName, sender, combined)
-        val paymentMethod = detectPaymentMethod(combined, upiId, appName)
+        val paymentMethod = detectPaymentMethod(combined, upiId, packageName)
+        val cardLast4 = if (paymentMethod.contains("Card", ignoreCase = true)) extractCardLast4(combined) else ""
+        val baseAppName = detectAppName(packageName, sender, combined)
+        val appName = if (cardLast4.isNotBlank() && !baseAppName.contains(cardLast4)) {
+            "$baseAppName ••$cardLast4"
+        } else {
+            baseAppName
+        }
         val merchant = extractMerchant(title, combined, upiId, appName)
 
         return ParsedExpense(
@@ -150,22 +156,59 @@ object TransactionParser {
         return UPI_ID_REGEX.find(text)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
     }
 
+    private fun extractCardLast4(text: String): String {
+        val patterns = listOf(
+            Regex("(?i)(?:credit\\s*card|debit\\s*card|card|cc|dc)\\s*(?:no\\.?|ending(?:\\s+with)?|#|xx|x|\\*|•)?\\s*[x*•-]*(\\d{4})\\b"),
+            Regex("(?i)(?:ending(?:\\s+with)?|xx|x|\\*|•{2,})(\\d{4})\\b")
+        )
+        for (p in patterns) {
+            val m = p.find(text)?.groupValues?.get(1)
+            if (!m.isNullOrBlank()) return m
+        }
+        return ""
+    }
+
+    private fun detectBankIssuer(text: String): String? {
+        val lower = text.lowercase(Locale.ROOT)
+        return when {
+            "yes bank" in lower || "yesbank" in lower || "yesbk" in lower -> "Yes Bank"
+            "hdfc" in lower -> "HDFC Bank"
+            "icici" in lower -> "ICICI Bank"
+            "sbi card" in lower || "sbicard" in lower -> "SBI Card"
+            Regex("\\bsbi\\b").containsMatchIn(lower) || "state bank" in lower -> "SBI"
+            "axis" in lower -> "Axis Bank"
+            "kotak" in lower -> "Kotak Bank"
+            "idfc" in lower -> "IDFC First"
+            "indusind" in lower || "indus" in lower -> "IndusInd Bank"
+            "rbl" in lower -> "RBL Bank"
+            "federal" in lower || "fedbnk" in lower -> "Federal Bank"
+            "au bank" in lower || "aubank" in lower -> "AU Bank"
+            "onecard" in lower -> "OneCard"
+            "amex" in lower || "american express" in lower -> "Amex"
+            "hsbc" in lower -> "HSBC"
+            "standard chartered" in lower || Regex("\\bscb\\b").containsMatchIn(lower) -> "Standard Chartered"
+            "citi" in lower -> "Citibank"
+            "bank of baroda" in lower || Regex("\\bbob\\b").containsMatchIn(lower) -> "Bank of Baroda"
+            "canara" in lower -> "Canara Bank"
+            Regex("\\bpnb\\b").containsMatchIn(lower) || "punjab national" in lower -> "PNB"
+            "union bank" in lower || "ubin" in lower -> "Union Bank"
+            "dbs" in lower -> "DBS Bank"
+            "bandhan" in lower -> "Bandhan Bank"
+            "idbi" in lower -> "IDBI Bank"
+            else -> null
+        }
+    }
+
     private fun detectAppName(packageName: String, sender: String, combined: String): String {
         SUPPORTED_PAYMENT_PACKAGES[packageName]?.let { return it }
         if (sender.isNotBlank()) {
             val cleanSender = sender.replace(Regex("^[A-Z]{2}-"), "").trim()
-            return when {
-                cleanSender.contains("HDFC", ignoreCase = true) -> "HDFC Bank"
-                cleanSender.contains("ICICI", ignoreCase = true) -> "ICICI Bank"
-                cleanSender.contains("SBI", ignoreCase = true) -> "SBI"
-                cleanSender.contains("AXIS", ignoreCase = true) -> "Axis Bank"
-                cleanSender.contains("KOTAK", ignoreCase = true) -> "Kotak Bank"
-                cleanSender.contains("IDFC", ignoreCase = true) -> "IDFC First"
-                cleanSender.contains("INDUS", ignoreCase = true) -> "IndusInd Bank"
-                cleanSender.contains("PAYTM", ignoreCase = true) -> "Paytm"
-                else -> cleanSender.take(24)
-            }
+            detectBankIssuer(cleanSender)?.let { return it }
+            if (cleanSender.contains("PAYTM", ignoreCase = true)) return "Paytm"
+            detectBankIssuer(combined)?.let { return it }
+            return cleanSender.take(24)
         }
+        detectBankIssuer(combined)?.let { return it }
         val lower = combined.lowercase(Locale.ROOT)
         return when {
             "google pay" in lower || "gpay" in lower -> "Google Pay"
@@ -174,20 +217,28 @@ object TransactionParser {
             "bhim" in lower -> "BHIM"
             "amazon pay" in lower -> "Amazon Pay"
             "cred" in lower -> "CRED"
-            "hdfc" in lower -> "HDFC Bank"
-            "icici" in lower -> "ICICI Bank"
-            "sbi" in lower -> "SBI"
-            "axis" in lower -> "Axis Bank"
-            "kotak" in lower -> "Kotak Bank"
+            "slice" in lower -> "Slice"
+            "jupiter" in lower -> "Jupiter"
+            "fi money" in lower -> "Fi"
             else -> "UPI / Bank"
         }
     }
 
-    private fun detectPaymentMethod(combined: String, upiId: String, appName: String): String {
+    private fun detectPaymentMethod(combined: String, upiId: String, packageName: String): String {
         val lower = combined.lowercase(Locale.ROOT)
+        val appHint = SUPPORTED_PAYMENT_PACKAGES[packageName].orEmpty()
+        val isCreditCard = Regex("(?i)\\b(credit\\s*card|creditcard|credit\\s*a/c|c/c|cc|sbi\\s*card|onecard|amex|american\\s*express)\\b").containsMatchIn(combined)
+        val isDebitCard = Regex("(?i)\\b(debit\\s*card|debitcard|debit\\s*a/c|d/c|dc|atm\\s*(?:wdl|withdrawn|cash)|pos\\s*(?:txn|purchase|spend))\\b").containsMatchIn(combined)
+        val isGenericCard = Regex("(?i)(?:\\bcard\\s*(?:no\\.?|ending|#|xx|x|\\*|•)?\\s*[x*•]*\\d{2,4}|\\b(?:visa|mastercard|rupay)\\s*card\\b)").containsMatchIn(combined)
+
         return when {
-            "credit card" in lower || "debit card" in lower || Regex("(?i)\\bcard\\s*(?:xx|x|\\*)?\\d{2,4}").containsMatchIn(combined) -> "Card"
-            upiId.isNotBlank() || "upi" in lower || appName in setOf("Google Pay", "PhonePe", "Paytm", "BHIM", "Amazon Pay", "CRED", "WhatsApp Pay", "FamPay", "Jupiter", "Fi", "Slice", "Navi", "Super.money") -> "UPI"
+            isCreditCard -> "Credit Card"
+            isDebitCard -> "Debit Card"
+            isGenericCard -> "Card"
+            upiId.isNotBlank() || "upi" in lower || appHint in setOf(
+                "Google Pay", "PhonePe", "Paytm", "BHIM", "Amazon Pay", "CRED",
+                "WhatsApp Pay", "FamPay", "Jupiter", "Fi", "Slice", "Navi", "Super.money"
+            ) -> "UPI"
             "netbanking" in lower || "net banking" in lower || "imps" in lower || "neft" in lower || "rtgs" in lower -> "Net Banking"
             else -> "Bank"
         }

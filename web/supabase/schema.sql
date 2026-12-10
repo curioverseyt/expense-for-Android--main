@@ -55,3 +55,47 @@ grant select, insert, update, delete on public.transactions to authenticated;
 grant select, insert, update, delete on public.merchant_rules to authenticated;
 grant all on public.transactions to service_role;
 grant all on public.merchant_rules to service_role;
+
+-- Safe RPC for signed-in users to inspect their own row count & database storage usage
+create or replace function public.get_storage_stats()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+ uid uuid := auth.uid();
+ tx_count bigint;
+ rule_count bigint;
+ tx_bytes bigint;
+ rule_bytes bigint;
+ db_bytes bigint;
+begin
+ if uid is null then
+  raise exception 'Not authenticated';
+ end if;
+
+ select count(*), coalesce(sum(pg_column_size(t.*)), 0)
+ into tx_count, tx_bytes
+ from public.transactions t
+ where t.user_id = uid;
+
+ select count(*), coalesce(sum(pg_column_size(r.*)), 0)
+ into rule_count, rule_bytes
+ from public.merchant_rules r
+ where r.user_id = uid;
+
+ db_bytes := pg_database_size(current_database());
+
+ return jsonb_build_object(
+  'my_transactions_count', tx_count,
+  'my_rules_count', rule_count,
+  'my_estimated_bytes', tx_bytes + rule_bytes,
+  'db_total_bytes', db_bytes,
+  'db_quota_bytes', 524288000
+ );
+end;
+$$;
+
+revoke all on function public.get_storage_stats() from public;
+grant execute on function public.get_storage_stats() to authenticated;

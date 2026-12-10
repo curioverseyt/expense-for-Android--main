@@ -45,6 +45,14 @@ data class CaptureLogEntry(
     val createdAtMs: Long
 )
 
+data class LocalStorageStats(
+    val dbBytes: Long,
+    val transactionsCount: Int,
+    val rulesCount: Int,
+    val logsCount: Int,
+    val pendingSyncCount: Int
+)
+
 sealed class CaptureSaveResult {
     data class Inserted(val id: String) : CaptureSaveResult()
     data class Merged(val id: String) : CaptureSaveResult()
@@ -151,7 +159,7 @@ class ExpenseDatabase private constructor(context: Context) :
         if (parsed.utr.isNotBlank()) {
             db.rawQuery(
                 """
-                SELECT id, merchant, upi_id, category, app_name, status
+                SELECT id, merchant, upi_id, category, app_name, status, utr, payment_method
                 FROM transactions
                 WHERE deleted = 0 AND utr = ?
                 LIMIT 1
@@ -159,22 +167,19 @@ class ExpenseDatabase private constructor(context: Context) :
                 arrayOf(parsed.utr)
             ).use { c ->
                 if (c.moveToFirst()) {
-                    val existingId = c.getString(0)
-                    val betterMerchant = pickBetterMerchant(c.getString(1), c.getString(4), parsed.merchant, parsed.appName)
-                    val betterUpi = c.getString(2).ifBlank { parsed.upiId }
-                    val existingCat = c.getString(3)
-                    val betterCategory = if (existingCat == "Other" && classification.category != "Other") classification.category else existingCat
-                    val betterStatus = if (c.getString(5) == "confirmed" || classification.status == "confirmed") "confirmed" else "needs_review"
-                    val updates = ContentValues().apply {
-                        put("merchant", betterMerchant)
-                        put("upi_id", betterUpi)
-                        put("category", betterCategory)
-                        put("status", betterStatus)
-                        put("synced", 0)
-                    }
-                    db.update("transactions", updates, "id = ?", arrayOf(existingId))
-                    ExpenseEvents.notifyChanged()
-                    return CaptureSaveResult.Merged(existingId)
+                    return mergeIntoExisting(
+                        db = db,
+                        existingId = c.getString(0),
+                        existingMerchant = c.getString(1),
+                        existingUpi = c.getString(2),
+                        existingCategory = c.getString(3),
+                        existingApp = c.getString(4),
+                        existingStatus = c.getString(5),
+                        existingUtr = c.getString(6),
+                        existingMethod = c.getString(7),
+                        parsed = parsed,
+                        classification = classification
+                    )
                 }
             }
         }
@@ -184,7 +189,7 @@ class ExpenseDatabase private constructor(context: Context) :
         val windowEnd = parsed.occurredAtMs + 180_000L
         db.rawQuery(
             """
-            SELECT id, amount, merchant, upi_id, category, app_name, status, utr
+            SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method
             FROM transactions
             WHERE deleted = 0
               AND source IN ('notification', 'sms')
@@ -196,39 +201,19 @@ class ExpenseDatabase private constructor(context: Context) :
             while (c.moveToNext()) {
                 val existingAmount = c.getDouble(1)
                 if (abs(existingAmount - parsed.amount) < 0.01) {
-                    val existingId = c.getString(0)
-                    val existingMerchant = c.getString(2)
-                    val existingUpi = c.getString(3)
-                    val existingCategory = c.getString(4)
-                    val existingApp = c.getString(5)
-                    val existingStatus = c.getString(6)
-                    val existingUtr = c.getString(7)
-
-                    val betterMerchant = pickBetterMerchant(existingMerchant, existingApp, parsed.merchant, parsed.appName)
-                    val betterUpi = existingUpi.ifBlank { parsed.upiId }
-                    val betterUtr = existingUtr.ifBlank { parsed.utr }
-                    val betterCategory = if (existingCategory == "Other" && classification.category != "Other") {
-                        classification.category
-                    } else {
-                        existingCategory
-                    }
-                    val betterStatus = if (existingStatus == "confirmed" || classification.status == "confirmed") {
-                        "confirmed"
-                    } else {
-                        "needs_review"
-                    }
-
-                    val updates = ContentValues().apply {
-                        put("merchant", betterMerchant)
-                        put("upi_id", betterUpi)
-                        put("utr", betterUtr)
-                        put("category", betterCategory)
-                        put("status", betterStatus)
-                        put("synced", 0)
-                    }
-                    db.update("transactions", updates, "id = ?", arrayOf(existingId))
-                    ExpenseEvents.notifyChanged()
-                    return CaptureSaveResult.Merged(existingId)
+                    return mergeIntoExisting(
+                        db = db,
+                        existingId = c.getString(0),
+                        existingMerchant = c.getString(2),
+                        existingUpi = c.getString(3),
+                        existingCategory = c.getString(4),
+                        existingApp = c.getString(5),
+                        existingStatus = c.getString(6),
+                        existingUtr = c.getString(7),
+                        existingMethod = c.getString(8),
+                        parsed = parsed,
+                        classification = classification
+                    )
                 }
             }
         }
@@ -504,6 +489,61 @@ class ExpenseDatabase private constructor(context: Context) :
         db.insertWithOnConflict("transactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    private fun mergeIntoExisting(
+        db: SQLiteDatabase,
+        existingId: String,
+        existingMerchant: String,
+        existingUpi: String,
+        existingCategory: String,
+        existingApp: String,
+        existingStatus: String,
+        existingUtr: String,
+        existingMethod: String,
+        parsed: ParsedExpense,
+        classification: ClassificationResult
+    ): CaptureSaveResult {
+        val betterMerchant = pickBetterMerchant(existingMerchant, existingApp, parsed.merchant, parsed.appName)
+        val betterUpi = existingUpi.ifBlank { parsed.upiId }
+        val betterUtr = existingUtr.ifBlank { parsed.utr }
+        val betterCategory = if (existingCategory == "Other" && classification.category != "Other") {
+            classification.category
+        } else {
+            existingCategory
+        }
+        val betterStatus = if (existingStatus == "confirmed" || classification.status == "confirmed") {
+            "confirmed"
+        } else {
+            "needs_review"
+        }
+        val newIsCard = parsed.paymentMethod.contains("Card", ignoreCase = true)
+        val oldIsCard = existingMethod.contains("Card", ignoreCase = true)
+        val betterMethod = when {
+            newIsCard && !oldIsCard -> parsed.paymentMethod
+            parsed.paymentMethod == "Credit Card" || parsed.paymentMethod == "Debit Card" -> parsed.paymentMethod
+            else -> existingMethod.ifBlank { parsed.paymentMethod }
+        }
+        val betterApp = when {
+            newIsCard && !oldIsCard -> parsed.appName
+            parsed.appName.contains("••") && !existingApp.contains("••") -> parsed.appName
+            existingApp.isBlank() || existingApp == "UPI / Bank" -> parsed.appName
+            else -> existingApp
+        }
+
+        val updates = ContentValues().apply {
+            put("merchant", betterMerchant)
+            put("upi_id", betterUpi)
+            put("utr", betterUtr)
+            put("category", betterCategory)
+            put("status", betterStatus)
+            put("payment_method", betterMethod)
+            put("app_name", betterApp)
+            put("synced", 0)
+        }
+        db.update("transactions", updates, "id = ?", arrayOf(existingId))
+        ExpenseEvents.notifyChanged()
+        return CaptureSaveResult.Merged(existingId)
+    }
+
     private fun pickBetterMerchant(
         existingMerchant: String,
         existingApp: String,
@@ -584,6 +624,31 @@ class ExpenseDatabase private constructor(context: Context) :
     fun clearCaptureLogs() {
         writableDatabase.delete("capture_logs", null, null)
         ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun getLocalStorageStats(context: Context): LocalStorageStats {
+        val dbFile = context.getDatabasePath("expenses.db")
+        val dbBytes = if (dbFile.exists()) dbFile.length() else 0L
+        var txCount = 0
+        var rulesCount = 0
+        var logsCount = 0
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM transactions WHERE deleted = 0", null).use { c ->
+            if (c.moveToFirst()) txCount = c.getInt(0)
+        }
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM merchant_rules", null).use { c ->
+            if (c.moveToFirst()) rulesCount = c.getInt(0)
+        }
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM capture_logs", null).use { c ->
+            if (c.moveToFirst()) logsCount = c.getInt(0)
+        }
+        return LocalStorageStats(
+            dbBytes = dbBytes,
+            transactionsCount = txCount,
+            rulesCount = rulesCount,
+            logsCount = logsCount,
+            pendingSyncCount = getPendingSyncCount()
+        )
     }
 
     companion object {

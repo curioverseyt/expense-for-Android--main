@@ -15,6 +15,15 @@ data class SyncResult(
     val error: String? = null
 )
 
+data class CloudStorageStats(
+    val myTransactionsCount: Long = 0,
+    val myRulesCount: Long = 0,
+    val myEstimatedBytes: Long = 0,
+    val dbTotalBytes: Long = 0,
+    val dbQuotaBytes: Long = 524_288_000L,
+    val error: String? = null
+)
+
 object SyncManager {
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -230,6 +239,42 @@ object SyncManager {
             count++
         }
         return count
+    }
+
+    fun fetchCloudStorageStats(context: Context): CloudStorageStats {
+        if (!isConfigured(context)) return CloudStorageStats(error = "Cloud sync not configured")
+        val token = Capture.tokenFor(context) ?: return CloudStorageStats(error = "Not signed in")
+        val baseUrl = getUrl(context)
+        val anonKey = getAnonKey(context)
+        return try {
+            val conn = (URL("$baseUrl/rest/v1/rpc/get_storage_stats").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("apikey", anonKey)
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            conn.outputStream.use { it.write("{}".toByteArray()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.readText().orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                return CloudStorageStats(error = "Run updated schema.sql in Supabase to enable live DB size ($code)")
+            }
+            val obj = JSONObject(body)
+            CloudStorageStats(
+                myTransactionsCount = obj.optLong("my_transactions_count", 0),
+                myRulesCount = obj.optLong("my_rules_count", 0),
+                myEstimatedBytes = obj.optLong("my_estimated_bytes", 0),
+                dbTotalBytes = obj.optLong("db_total_bytes", 0),
+                dbQuotaBytes = obj.optLong("db_quota_bytes", 524_288_000L)
+            )
+        } catch (e: Exception) {
+            CloudStorageStats(error = e.message ?: "Failed to load cloud storage stats")
+        }
     }
 
     private fun JSONObject.safeString(key: String, fallback: String = ""): String {
