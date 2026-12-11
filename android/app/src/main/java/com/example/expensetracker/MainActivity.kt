@@ -153,13 +153,16 @@ fun ExpenseTrackerApp(
     var wallet by remember { mutableStateOf(WalletBucket.ALL) }
     var selectedCategory by remember { mutableStateOf("All") }
     var selectedMethod by remember { mutableStateOf("All") }
+    var selectedApp by remember { mutableStateOf("All") }
+    var showTrashInTimeline by remember { mutableStateOf(false) }
     var onlyNeedsReview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     var allTransactions by remember { mutableStateOf(emptyList<ExpenseRecord>()) }
+    var trashedTransactions by remember { mutableStateOf(emptyList<ExpenseRecord>()) }
     var learnedRules by remember { mutableStateOf(emptyList<MerchantRule>()) }
     var captureLogs by remember { mutableStateOf(emptyList<CaptureLogEntry>()) }
-    var localStats by remember { mutableStateOf(LocalStorageStats(0L, 0, 0, 0, 0)) }
+    var localStats by remember { mutableStateOf(LocalStorageStats(0L, 0, 0, 0, 0, 0)) }
     var pendingSyncCount by remember { mutableIntStateOf(0) }
     var notifEnabled by remember { mutableStateOf(isNotificationServiceEnabled(context)) }
     var smsGranted by remember { mutableStateOf(isSmsGranted(context)) }
@@ -170,6 +173,7 @@ fun ExpenseTrackerApp(
 
     fun reloadAll() {
         allTransactions = db.getTransactions(limit = 1000)
+        trashedTransactions = db.getTrashedTransactions()
         learnedRules = db.getRules()
         captureLogs = db.getCaptureLogs(limit = 15)
         localStats = db.getLocalStorageStats(context)
@@ -327,6 +331,13 @@ fun ExpenseTrackerApp(
                     onCategoryClick = { cat ->
                         selectedCategory = cat
                         onlyNeedsReview = false
+                        showTrashInTimeline = false
+                        currentTab = AppTab.TIMELINE
+                    },
+                    onAppClick = { app ->
+                        selectedApp = app
+                        onlyNeedsReview = false
+                        showTrashInTimeline = false
                         currentTab = AppTab.TIMELINE
                     },
                     onExpenseClick = { editingExpense = it }
@@ -334,20 +345,42 @@ fun ExpenseTrackerApp(
 
                 AppTab.TIMELINE -> TimelineTab(
                     transactions = walletTransactions,
+                    trashedTransactions = trashedTransactions,
                     selectedCategory = selectedCategory,
                     onCategorySelect = { selectedCategory = it },
                     selectedMethod = selectedMethod,
                     onMethodSelect = { selectedMethod = it },
+                    selectedApp = selectedApp,
+                    onAppSelect = { selectedApp = it },
+                    showTrash = showTrashInTimeline,
+                    onToggleTrash = { showTrashInTimeline = it },
                     onlyNeedsReview = onlyNeedsReview,
                     onToggleNeedsReview = { onlyNeedsReview = it },
                     searchQuery = searchQuery,
                     onSearchChange = { searchQuery = it },
-                    onExpenseClick = { editingExpense = it }
+                    onExpenseClick = { editingExpense = it },
+                    onRestoreTrash = { id ->
+                        db.restoreFromTrash(id)
+                        SyncManager.syncAsync(context)
+                    },
+                    onDeleteForever = { id ->
+                        db.markDeleted(id)
+                        SyncManager.syncAsync(context)
+                    },
+                    onEmptyTrash = {
+                        db.emptyTrash()
+                        SyncManager.syncAsync(context)
+                    }
                 )
 
                 AppTab.STORAGE -> StorageTab(
                     context = context,
-                    localStats = localStats
+                    db = db,
+                    localStats = localStats,
+                    onOpenTrash = {
+                        showTrashInTimeline = true
+                        currentTab = AppTab.TIMELINE
+                    }
                 )
 
                 AppTab.SETUP -> SetupTab(
@@ -384,7 +417,7 @@ fun ExpenseTrackerApp(
                 editingExpense = null
             },
             onDelete = {
-                db.markDeleted(expense.id)
+                db.moveToTrash(expense.id)
                 SyncManager.syncAsync(context)
                 editingExpense = null
             }
@@ -416,6 +449,7 @@ private fun OverviewTab(
     onOpenSetup: () -> Unit,
     onReviewClick: () -> Unit,
     onCategoryClick: (String) -> Unit,
+    onAppClick: (String) -> Unit,
     onExpenseClick: (ExpenseRecord) -> Unit
 ) {
     val totalSpent = remember(walletTransactions) { walletTransactions.sumOf { it.amount } }
@@ -423,6 +457,13 @@ private fun OverviewTab(
         walletTransactions.groupBy { it.category }
             .map { (cat, list) ->
                 CategorySummary(cat, list.sumOf { it.amount }, list.size)
+            }
+            .sortedByDescending { it.total }
+    }
+    val appTotals = remember(walletTransactions) {
+        walletTransactions.groupBy { it.appName.ifBlank { it.source } }
+            .map { (app, list) ->
+                AppSummary(app, list.sumOf { it.amount }, list.size, list.first().paymentMethod)
             }
             .sortedByDescending { it.total }
     }
@@ -435,6 +476,27 @@ private fun OverviewTab(
             .take(5)
     }
     val dailyBars = remember(walletTransactions) { buildLast7Days(walletTransactions) }
+    var selectedDayBarKey by remember { mutableStateOf<String?>(null) }
+    val selectedDayTransactions = remember(walletTransactions, selectedDayBarKey) {
+        val key = selectedDayBarKey ?: return@remember emptyList()
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        walletTransactions.filter { fmt.format(Date(it.occurredAtMs)) == key }
+    }
+    val recentGrouped = remember(walletTransactions) {
+        val recent = walletTransactions.take(10)
+        val map = linkedMapOf<String, MutableList<ExpenseRecord>>()
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+        for (tx in recent) {
+            map.getOrPut(fmt.format(Date(tx.occurredAtMs))) { mutableListOf() }.add(tx)
+        }
+        map.values.map { list ->
+            DayGroup(
+                label = formatDayHeading(list.first().occurredAtMs),
+                total = list.sumOf { it.amount },
+                items = list
+            )
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -677,24 +739,41 @@ private fun OverviewTab(
             }
         }
 
-        // Last 7 Days Rhythm Card
+        // Last 7 Days Clickable Rhythm Card
         item {
             ElevatedCard(
                 shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("Last 7 Days", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("Last 7 Days", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            Text("Tap any day bar to see its transactions", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                        if (selectedDayBarKey != null) {
+                            TextButton(onClick = { selectedDayBarKey = null }) { Text("Clear") }
+                        }
+                    }
                     val maxBar = dailyBars.maxOfOrNull { it.total }?.coerceAtLeast(1.0) ?: 1.0
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(124.dp),
+                        modifier = Modifier.fillMaxWidth().height(128.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
                         dailyBars.forEach { bar ->
-                            val frac = (bar.total / maxBar).toFloat().coerceIn(0.06f, 1f)
+                            val frac = (bar.total / maxBar).toFloat().coerceIn(0.08f, 1f)
+                            val isSelected = selectedDayBarKey == bar.dayKey
                             Column(
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) MintPrimary.copy(alpha = 0.12f) else Color.Transparent)
+                                    .clickable {
+                                        selectedDayBarKey = if (isSelected) null else bar.dayKey
+                                    }
+                                    .padding(vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Bottom
                             ) {
@@ -703,7 +782,8 @@ private fun OverviewTab(
                                         compactInr(bar.total),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 9.sp,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                        color = if (isSelected) MintDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1
                                     )
                                 }
@@ -711,12 +791,74 @@ private fun OverviewTab(
                                 Box(
                                     modifier = Modifier
                                         .width(20.dp)
-                                        .fillMaxHeight(frac * 0.68f)
+                                        .fillMaxHeight(frac * 0.64f)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(if (bar.total > 0) MintPrimary else MaterialTheme.colorScheme.surfaceVariant)
+                                        .background(
+                                            when {
+                                                isSelected -> Color(0xFF0EA5E9)
+                                                bar.total > 0 -> MintPrimary
+                                                else -> MaterialTheme.colorScheme.surfaceVariant
+                                            }
+                                        )
                                 )
                                 Spacer(Modifier.height(6.dp))
-                                Text(bar.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                Text(
+                                    bar.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Medium,
+                                    color = if (isSelected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (selectedDayBarKey != null) {
+                        val chosenBar = dailyBars.firstOrNull { it.dayKey == selectedDayBarKey }
+                        HorizontalDivider()
+                        Text(
+                            "${chosenBar?.dateLabel ?: "Selected day"} · ${selectedDayTransactions.size} txn(s)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (selectedDayTransactions.isEmpty()) {
+                            Text("No transactions on this day.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                selectedDayTransactions.forEach { tx ->
+                                    ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Payment Apps & Cards Breakdown
+        if (appTotals.isNotEmpty()) {
+            item {
+                ElevatedCard(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Spending by App / Card", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        appTotals.take(6).forEach { app ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                    .clickable { onAppClick(app.appName) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(app.appName, fontWeight = FontWeight.Bold)
+                                    Text("${app.count} payment${if (app.count == 1) "" else "s"} · ${app.paymentMethod}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                }
+                                Text("-${formatInr(app.total)}", fontWeight = FontWeight.ExtraBold, color = CoralExpense)
                             }
                         }
                     }
@@ -754,12 +896,24 @@ private fun OverviewTab(
             }
         }
 
-        if (walletTransactions.isNotEmpty()) {
+        if (recentGrouped.isNotEmpty()) {
             item {
                 Text("Recent Activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
             }
-            items(walletTransactions.take(5), key = { it.id }) { tx ->
-                ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
+            items(recentGrouped, key = { "recent_${it.label}" }) { group ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(group.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        Text("-${formatInr(group.total)}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                    }
+                    group.items.forEach { tx ->
+                        ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
+                    }
+                }
             }
         }
 
@@ -770,17 +924,28 @@ private fun OverviewTab(
 @Composable
 private fun TimelineTab(
     transactions: List<ExpenseRecord>,
+    trashedTransactions: List<ExpenseRecord>,
     selectedCategory: String,
     onCategorySelect: (String) -> Unit,
     selectedMethod: String,
     onMethodSelect: (String) -> Unit,
+    selectedApp: String,
+    onAppSelect: (String) -> Unit,
+    showTrash: Boolean,
+    onToggleTrash: (Boolean) -> Unit,
     onlyNeedsReview: Boolean,
     onToggleNeedsReview: (Boolean) -> Unit,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
-    onExpenseClick: (ExpenseRecord) -> Unit
+    onExpenseClick: (ExpenseRecord) -> Unit,
+    onRestoreTrash: (String) -> Unit,
+    onDeleteForever: (String) -> Unit,
+    onEmptyTrash: () -> Unit
 ) {
-    val filtered = remember(transactions, selectedCategory, selectedMethod, onlyNeedsReview, searchQuery) {
+    val availableApps = remember(transactions) {
+        listOf("All") + transactions.map { it.appName.ifBlank { it.source } }.distinct().sorted()
+    }
+    val filtered = remember(transactions, selectedCategory, selectedMethod, selectedApp, onlyNeedsReview, searchQuery) {
         transactions.filter { tx ->
             val catOk = selectedCategory == "All" || tx.category == selectedCategory
             val methodOk = when (selectedMethod) {
@@ -788,6 +953,8 @@ private fun TimelineTab(
                 "Card" -> tx.paymentMethod.contains("Card", ignoreCase = true)
                 else -> tx.paymentMethod.equals(selectedMethod, ignoreCase = true)
             }
+            val appNameOrSource = tx.appName.ifBlank { tx.source }
+            val appOk = selectedApp == "All" || appNameOrSource.equals(selectedApp, ignoreCase = true)
             val statusOk = !onlyNeedsReview || tx.status == "needs_review"
             val q = searchQuery.trim()
             val queryOk = q.isBlank() ||
@@ -797,7 +964,7 @@ private fun TimelineTab(
                 tx.appName.contains(q, ignoreCase = true) ||
                 tx.paymentMethod.contains(q, ignoreCase = true) ||
                 tx.note.contains(q, ignoreCase = true)
-            catOk && methodOk && statusOk && queryOk
+            catOk && methodOk && appOk && statusOk && queryOk
         }
     }
 
@@ -831,73 +998,161 @@ private fun TimelineTab(
                 modifier = Modifier.fillMaxWidth()
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = showTrash,
+                        onClick = { onToggleTrash(!showTrash) },
+                        label = { Text("🗑 Trash (${trashedTransactions.size})") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = onlyNeedsReview && !showTrash,
+                        onClick = {
+                            onToggleTrash(false)
+                            onToggleNeedsReview(!onlyNeedsReview)
+                        },
+                        label = { Text("Needs Review") }
+                    )
+                }
                 items(listOf("All", "UPI", "Credit Card", "Debit Card", "Cash")) { method ->
                     FilterChip(
-                        selected = selectedMethod == method,
-                        onClick = { onMethodSelect(method) },
+                        selected = selectedMethod == method && !showTrash,
+                        onClick = {
+                            onToggleTrash(false)
+                            onMethodSelect(method)
+                        },
                         label = { Text(if (method == "All") "All Methods" else method) }
                     )
                 }
             }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(
-                        selected = onlyNeedsReview,
-                        onClick = { onToggleNeedsReview(!onlyNeedsReview) },
-                        label = { Text("Needs Review") }
-                    )
+            if (!showTrash && availableApps.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(availableApps) { app ->
+                        FilterChip(
+                            selected = selectedApp == app,
+                            onClick = { onAppSelect(app) },
+                            label = { Text(if (app == "All") "All Apps" else app) }
+                        )
+                    }
                 }
-                item {
-                    FilterChip(
-                        selected = selectedCategory == "All",
-                        onClick = { onCategorySelect("All") },
-                        label = { Text("All") }
-                    )
-                }
-                items(CategoryClassifier.CATEGORIES) { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { onCategorySelect(cat) },
-                        label = { Text(cat) }
-                    )
+            }
+            if (!showTrash) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedCategory == "All",
+                            onClick = { onCategorySelect("All") },
+                            label = { Text("All Categories") }
+                        )
+                    }
+                    items(CategoryClassifier.CATEGORIES) { cat ->
+                        val c = categoryColor(cat)
+                        val selected = selectedCategory == cat
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) c else c.copy(alpha = 0.14f),
+                            modifier = Modifier.clickable { onCategorySelect(cat) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(categoryGlyph(cat), fontSize = 13.sp)
+                                Text(
+                                    cat,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else c
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (groupedByDay.isEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        Text("No matching expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        if (showTrash) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (trashedTransactions.isNotEmpty()) {
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Deleted items can be restored", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                            TextButton(onClick = onEmptyTrash) { Text("Empty Trash", color = CoralExpense) }
+                        }
+                    }
+                    items(trashedTransactions, key = { it.id }) { tx ->
+                        ElevatedCard(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                        CategoryBadge(tx.category)
+                                        Column {
+                                            Text(tx.merchant.ifBlank { "Expense" }, fontWeight = FontWeight.Bold)
+                                            Text("${tx.category} · ${tx.appName.ifBlank { tx.source }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                        }
+                                    }
+                                    Text("-${formatInr(tx.amount)}", fontWeight = FontWeight.ExtraBold, color = CoralExpense)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(onClick = { onDeleteForever(tx.id) }) { Text("Delete Forever", color = CoralExpense) }
+                                    Button(onClick = { onRestoreTrash(tx.id) }) { Text("Restore") }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                            Text("Trash is empty", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
                     }
                 }
-            } else {
-                items(groupedByDay, key = { it.label }) { group ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                group.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                            )
-                            Text(
-                                "-${formatInr(group.total)}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (groupedByDay.isEmpty()) {
+                    item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                            Text("No matching expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                         }
-                        group.items.forEach { tx ->
-                            ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
+                    }
+                } else {
+                    items(groupedByDay, key = { it.label }) { group ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    group.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                )
+                                Text(
+                                    "-${formatInr(group.total)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            group.items.forEach { tx ->
+                                ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
+                            }
                         }
                     }
                 }
@@ -1017,15 +1272,53 @@ private fun CategoryBadge(category: String) {
 @Composable
 private fun StorageTab(
     context: Context,
-    localStats: LocalStorageStats
+    db: ExpenseDatabase,
+    localStats: LocalStorageStats,
+    onOpenTrash: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("expense", Context.MODE_PRIVATE) }
     val userEmail = prefs.getString("user_email", null).orEmpty()
-    val isSignedIn = SyncManager.isConfigured(context) && SyncManager.isSignedIn(context)
+    var localOnlyMode by remember { mutableStateOf(SyncManager.isLocalOnly(context)) }
+    val isSignedIn = !localOnlyMode && SyncManager.isConfigured(context) && SyncManager.isSignedIn(context)
 
     var cloudStats by remember { mutableStateOf<CloudStorageStats?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var backupMsg by remember { mutableStateOf("") }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    try {
+                        val json = db.exportBackupJson()
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                        "Backup saved (${localStats.transactionsCount} transactions, ${localStats.rulesCount} rules)"
+                    } catch (e: Exception) {
+                        "Backup failed: ${e.message}"
+                    }
+                }
+                backupMsg = msg
+            }
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    try {
+                        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
+                        val (txCount, ruleCount) = db.importBackupJson(text)
+                        "Restored $txCount new transaction(s) and $ruleCount rule(s)"
+                    } catch (e: Exception) {
+                        "Restore failed: ${e.message}"
+                    }
+                }
+                backupMsg = msg
+            }
+        }
+    }
 
     fun refreshCloud() {
         if (!isSignedIn) return
@@ -1051,6 +1344,76 @@ private fun StorageTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Storage Mode & Local Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Local-Only Mode", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (localOnlyMode) "Everything stays strictly on your phone (offline)" else "Cloud sync enabled when signed in",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (localOnlyMode) MintDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        Switch(
+                            checked = localOnlyMode,
+                            onCheckedChange = {
+                                localOnlyMode = it
+                                SyncManager.setLocalOnly(context, it)
+                            }
+                        )
+                    }
+                    HorizontalDivider()
+                    Text("Backup & Restore (JSON)", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Export your expenses and learned rules to a file on your phone/Drive, or restore from an earlier backup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+                                exportLauncher.launch("SpendFlow_backup_$stamp.json")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Backup Data") }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Restore Backup") }
+                    }
+                    if (backupMsg.isNotBlank()) {
+                        Text(backupMsg, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Trash (${localStats.trashedCount})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        Text("Recover accidentally deleted transactions", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
+                    OutlinedButton(onClick = onOpenTrash) { Text("Open Trash") }
+                }
+            }
+        }
+
+        item {
+            ElevatedCard(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("On-Device SQLite Storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Text(
                         "Stored privately on your phone in expenses.db",
@@ -1066,16 +1429,16 @@ private fun StorageTab(
                         Text("${localStats.transactionsCount}", fontWeight = FontWeight.Bold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Trashed items", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("${localStats.trashedCount}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Merchant rules", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.rulesCount}", fontWeight = FontWeight.Bold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Pending cloud upload", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.pendingSyncCount}", fontWeight = FontWeight.Bold)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Debug raw alerts", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-                        Text("${localStats.logsCount} / 25", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1095,7 +1458,13 @@ private fun StorageTab(
                             }
                         }
                     }
-                    if (!isSignedIn) {
+                    if (localOnlyMode) {
+                        Text(
+                            "Local-Only Mode is active. Turn off Local-Only Mode above to sync with Supabase.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    } else if (!isSignedIn) {
                         Text(
                             "Sign in from the Setup tab to view cloud database storage usage.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1176,6 +1545,7 @@ private fun SetupTab(
 
     var testText by remember { mutableStateOf("Paid ₹250 to Swiggy via Google Pay") }
     var testResult by remember { mutableStateOf("") }
+    var showDiagnostics by remember { mutableStateOf(false) }
 
     var supabaseConfigured by remember { mutableStateOf(SyncManager.isConfigured(context)) }
     var editingConfig by remember { mutableStateOf(!supabaseConfigured) }
@@ -1295,97 +1665,102 @@ private fun SetupTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Test Payment Parser & Classifier", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            "GPay ₹250" to "Paid ₹250 to Swiggy via Google Pay",
-                            "Yes Bank CC" to "INR 386.40 spent on YES BANK Credit Card ending 4521 at Zomato",
-                            "ICICI DC" to "Rs 500.00 debited from ICICI Debit Card XX8899 at Shell",
-                            "Unknown UPI" to "Paid ₹320 to ramesh@okaxis via Paytm"
-                        ).forEach { (label, sample) ->
-                            AssistChip(onClick = { testText = sample }, label = { Text(label) })
-                        }
-                    }
-                    OutlinedTextField(
-                        value = testText,
-                        onValueChange = { testText = it },
-                        label = { Text("Sample notification or SMS text") },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            val outcome = Capture.captureAndStore(
-                                context = context,
-                                text = testText,
-                                source = "notification",
-                                packageName = "com.google.android.apps.nbu.paisa.user"
-                            )
-                            testResult = when (outcome) {
-                                is CaptureOutcome.Saved ->
-                                    if (outcome.merged) "Merged into existing ${formatInr(outcome.amount)} expense (${outcome.category})"
-                                    else "Saved ${formatInr(outcome.amount)} · ${outcome.merchant} -> ${outcome.category}"
-                                CaptureOutcome.Duplicate -> "Ignored duplicate notification"
-                                CaptureOutcome.Ignored -> "Ignored (not recognized as a debit expense)"
-                            }
-                            onRefreshStatus()
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { showDiagnostics = !showDiagnostics },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Simulate Payment Capture")
-                    }
-                    if (testResult.isNotBlank()) {
-                        Text(testResult, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        item {
-            ElevatedCard(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Recent Raw Alerts (${captureLogs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
-                        if (captureLogs.isNotEmpty()) {
-                            TextButton(onClick = onClearLogs) { Text("Clear") }
+                        Column(Modifier.weight(1f)) {
+                            Text("Developer Diagnostics (${captureLogs.size} alerts)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            Text("Optional parser simulator & raw alert logs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                         }
+                        Text(if (showDiagnostics) "Hide" else "Show", color = MintPrimary, fontWeight = FontWeight.Bold)
                     }
-                    if (captureLogs.isEmpty()) {
-                        Text(
-                            "No payment notifications or SMS alerts seen yet. Make a ₹1 UPI test payment or tap Simulate Payment Capture above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    if (showDiagnostics) {
+                        HorizontalDivider()
+                        Text("Simulate Payment Notification / SMS", fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "GPay ₹250" to "Paid ₹250 to Swiggy via Google Pay",
+                                "Yes Bank CC" to "INR 386.40 spent on YES BANK Credit Card ending 4521 at Zomato",
+                                "ICICI DC" to "Rs 500.00 debited from ICICI Debit Card XX8899 at Shell",
+                                "Unknown UPI" to "Paid ₹320 to ramesh@okaxis via Paytm"
+                            ).forEach { (label, sample) ->
+                                AssistChip(onClick = { testText = sample }, label = { Text(label) })
+                            }
+                        }
+                        OutlinedTextField(
+                            value = testText,
+                            onValueChange = { testText = it },
+                            label = { Text("Sample notification or SMS text") },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    } else {
-                        captureLogs.forEach { log ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${log.origin} (${log.source})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
-                                    Text(formatTime(log.createdAtMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                        Button(
+                            onClick = {
+                                val outcome = Capture.captureAndStore(
+                                    context = context,
+                                    text = testText,
+                                    source = "notification",
+                                    packageName = "com.google.android.apps.nbu.paisa.user"
+                                )
+                                testResult = when (outcome) {
+                                    is CaptureOutcome.Saved ->
+                                        if (outcome.merged) "Merged into existing ${formatInr(outcome.amount)} expense (${outcome.category})"
+                                        else "Saved ${formatInr(outcome.amount)} · ${outcome.merchant} -> ${outcome.category}"
+                                    CaptureOutcome.Duplicate -> "Ignored duplicate notification"
+                                    CaptureOutcome.Ignored -> "Ignored (not recognized as a debit expense)"
                                 }
-                                Text(
-                                    log.outcome,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (log.outcome.startsWith("Saved")) MintDark else AmberReview
-                                )
-                                Text(
-                                    log.preview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                onRefreshStatus()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Simulate Payment Capture")
+                        }
+                        if (testResult.isNotBlank()) {
+                            Text(testResult, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
+                        }
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Recent Raw Alerts (${captureLogs.size})", fontWeight = FontWeight.Bold)
+                            if (captureLogs.isNotEmpty()) {
+                                TextButton(onClick = onClearLogs) { Text("Clear") }
+                            }
+                        }
+                        if (captureLogs.isEmpty()) {
+                            Text(
+                                "No alerts logged yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        } else {
+                            captureLogs.forEach { log ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("${log.origin} (${log.source})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                        Text(formatTime(log.createdAtMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+                                    }
+                                    Text(
+                                        log.outcome,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (log.outcome.startsWith("Saved")) MintDark else AmberReview
+                                    )
+                                    Text(
+                                        log.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -1728,22 +2103,53 @@ private fun AddExpenseDialog(
 @Composable
 private fun CategoryChipGrid(selected: String, onSelect: (String) -> Unit) {
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         CategoryClassifier.CATEGORIES.forEach { cat ->
-            FilterChip(
-                selected = selected == cat,
-                onClick = { onSelect(cat) },
-                label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
-            )
+            val color = categoryColor(cat)
+            val isSelected = selected == cat
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (isSelected) color else color.copy(alpha = 0.13f),
+                modifier = Modifier
+                    .border(
+                        width = if (isSelected) 0.dp else 1.dp,
+                        color = if (isSelected) Color.Transparent else color.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable { onSelect(cat) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) Color.White.copy(alpha = 0.24f) else color.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(categoryGlyph(cat), fontSize = 13.sp)
+                    }
+                    Text(
+                        cat,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSelected) Color.White else color
+                    )
+                }
+            }
         }
     }
 }
 
 private data class CategorySummary(val category: String, val total: Double, val count: Int)
+private data class AppSummary(val appName: String, val total: Double, val count: Int, val paymentMethod: String)
 private data class MerchantSummary(val merchant: String, val total: Double, val count: Int, val category: String)
-private data class DayBar(val label: String, val total: Double)
+private data class DayBar(val dayKey: String, val label: String, val dateLabel: String, val total: Double)
 private data class DayGroup(val label: String, val total: Double, val items: List<ExpenseRecord>)
 
 private fun bucketFor(tx: ExpenseRecord): WalletBucket {
@@ -1761,21 +2167,22 @@ private fun buildLast7Days(transactions: List<ExpenseRecord>): List<DayBar> {
     val cal = Calendar.getInstance()
     val keyFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
     val lblFmt = SimpleDateFormat("EEE", Locale.getDefault())
-    val totalsByDay = linkedMapOf<String, Pair<String, Double>>()
+    val fullFmt = SimpleDateFormat("EEEE, dd MMM", Locale.getDefault())
+    val totalsByDay = linkedMapOf<String, Triple<String, String, Double>>()
 
     cal.add(Calendar.DAY_OF_YEAR, -6)
     repeat(7) {
         val d = cal.time
-        totalsByDay[keyFmt.format(d)] = lblFmt.format(d) to 0.0
+        totalsByDay[keyFmt.format(d)] = Triple(lblFmt.format(d), fullFmt.format(d), 0.0)
         cal.add(Calendar.DAY_OF_YEAR, 1)
     }
 
     for (tx in transactions) {
         val key = keyFmt.format(Date(tx.occurredAtMs))
         val cur = totalsByDay[key] ?: continue
-        totalsByDay[key] = cur.first to (cur.second + tx.amount)
+        totalsByDay[key] = Triple(cur.first, cur.second, cur.third + tx.amount)
     }
-    return totalsByDay.values.map { DayBar(it.first, it.second) }
+    return totalsByDay.entries.map { (k, v) -> DayBar(k, v.first, v.second, v.third) }
 }
 
 private fun categoryColor(category: String): Color = when (category) {
@@ -1829,15 +2236,16 @@ private fun formatTime(ms: Long): String {
 private fun formatDayHeading(ms: Long): String {
     val d = Date(ms)
     val keyFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+    val dayName = SimpleDateFormat("EEEE", Locale.getDefault()).format(d)
     val now = Calendar.getInstance()
     val todayKey = keyFmt.format(now.time)
     now.add(Calendar.DAY_OF_YEAR, -1)
     val yestKey = keyFmt.format(now.time)
     val targetKey = keyFmt.format(d)
     return when (targetKey) {
-        todayKey -> "Today"
-        yestKey -> "Yesterday"
-        else -> SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(d)
+        todayKey -> "Today · $dayName"
+        yestKey -> "Yesterday · $dayName"
+        else -> SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).format(d)
     }
 }
 

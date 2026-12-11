@@ -16,6 +16,8 @@ type Tx = {
   occurred_at: string;
   note: string | null;
   status: string;
+  trashed?: boolean | null;
+  trashed_at?: string | null;
 };
 
 type StorageStats = {
@@ -28,7 +30,7 @@ type StorageStats = {
 
 type PeriodKey = 'week' | 'month' | '30d' | 'all';
 type WalletFilter = 'all' | 'upi' | 'card' | 'cash';
-type NavSection = 'overview' | 'transactions' | 'storage';
+type NavSection = 'overview' | 'transactions' | 'trash' | 'storage';
 
 const CATEGORIES = [
   'Food & Groceries',
@@ -80,8 +82,6 @@ function getWalletBucket(tx: Tx): WalletFilter {
   const method = (tx.payment_method || '').toLowerCase();
   const src = (tx.source || '').toLowerCase();
   if (src === 'cash' || src === 'manual' || method === 'cash') return 'cash';
-  // Always classify cards & bank transfers BEFORE checking notification source,
-  // because card SMS notifications from Google Messages arrive with source="notification".
   if (
     method.includes('card') ||
     method === 'net banking' ||
@@ -102,9 +102,11 @@ function formatDayHeading(iso: string): string {
   const todayKey = now.toDateString();
   const yest = new Date(now);
   yest.setDate(now.getDate() - 1);
-  if (d.toDateString() === todayKey) return 'Today';
-  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+  const weekday = d.toLocaleDateString('en-IN', { weekday: 'long' });
+  if (d.toDateString() === todayKey) return `Today · ${weekday}`;
+  if (d.toDateString() === yest.toDateString()) return `Yesterday · ${weekday}`;
   return d.toLocaleDateString('en-IN', {
+    weekday: 'short',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -205,11 +207,12 @@ function CategoryGlyph({ category }: { category: string }) {
 
 export default function Home() {
   const [session, setSession] = useState<Session | null>(null);
-  const [rows, setRows] = useState<Tx[]>([]);
+  const [allRows, setAllRows] = useState<Tx[]>([]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [undoTxId, setUndoTxId] = useState<string | null>(null);
 
   const [dark, setDark] = useState(false);
   const [navSection, setNavSection] = useState<NavSection>('overview');
@@ -224,6 +227,8 @@ export default function Home() {
   const [wallet, setWallet] = useState<WalletFilter>('all');
   const [filterCategory, setFilterCategory] = useState('All');
   const [filterMethod, setFilterMethod] = useState('All');
+  const [filterApp, setFilterApp] = useState('All');
+  const [selectedDayKey, setSelectedDayKey] = useState<string | null>(null);
   const [onlyReview, setOnlyReview] = useState(false);
   const [search, setSearch] = useState('');
   const [hoveredCat, setHoveredCat] = useState<string | null>(null);
@@ -251,7 +256,7 @@ export default function Home() {
       .order('occurred_at', { ascending: false })
       .limit(500);
     if (error) setMessage(formatDbError(error.message));
-    else setRows((data as Tx[]) || []);
+    else setAllRows((data as Tx[]) || []);
   }, [session]);
 
   const loadStorageStats = useCallback(async () => {
@@ -279,6 +284,9 @@ export default function Home() {
       loadStorageStats();
     }
   }, [navSection, loadStorageStats]);
+
+  const rows = useMemo(() => allRows.filter((r) => !r.trashed), [allRows]);
+  const trashedRows = useMemo(() => allRows.filter((r) => Boolean(r.trashed)), [allRows]);
 
   const periodRows = useMemo(() => {
     const now = new Date();
@@ -368,17 +376,41 @@ export default function Home() {
       .sort((a, b) => b.total - a.total);
   }, [walletRows, totalSpent]);
 
+  const appSummary = useMemo(() => {
+    const map = new Map<string, { total: number; count: number; method: string }>();
+    for (const r of walletRows) {
+      const name = (r.app_name || r.source || 'Other').trim();
+      const cur = map.get(name) || { total: 0, count: 0, method: r.payment_method || '' };
+      cur.total += Number(r.amount);
+      cur.count += 1;
+      map.set(name, cur);
+    }
+    return Array.from(map.entries())
+      .map(([app, stats]) => ({ app, ...stats }))
+      .sort((a, b) => b.total - a.total);
+  }, [walletRows]);
+
+  const availableApps = useMemo(
+    () => appSummary.map((a) => a.app),
+    [appSummary]
+  );
+
   const dailyBars = useMemo(() => {
     const map = new Map<string, number>();
-    const days: { key: string; label: string; total: number }[] = [];
+    const days: { key: string; label: string; fullLabel: string; total: number }[] = [];
     const now = new Date();
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now);
       d.setDate(now.getDate() - i);
       const key = d.toDateString();
       const label = d.toLocaleDateString('en-IN', { weekday: 'short' });
+      const fullLabel = d.toLocaleDateString('en-IN', {
+        weekday: 'long',
+        day: '2-digit',
+        month: 'short',
+      });
       map.set(key, 0);
-      days.push({ key, label, total: 0 });
+      days.push({ key, label, fullLabel, total: 0 });
     }
     for (const r of walletRows) {
       const key = new Date(r.occurred_at).toDateString();
@@ -413,6 +445,8 @@ export default function Home() {
     const q = search.trim().toLowerCase();
     return walletRows.filter((r) => {
       if (filterCategory !== 'All' && r.category !== filterCategory) return false;
+      if (filterApp !== 'All' && (r.app_name || r.source || '').trim() !== filterApp) return false;
+      if (selectedDayKey && new Date(r.occurred_at).toDateString() !== selectedDayKey) return false;
       if (filterMethod !== 'All') {
         const pm = (r.payment_method || '').toLowerCase();
         if (filterMethod === 'Card' && !pm.includes('card')) return false;
@@ -425,7 +459,7 @@ export default function Home() {
       }
       return true;
     });
-  }, [walletRows, filterCategory, filterMethod, onlyReview, search]);
+  }, [walletRows, filterCategory, filterApp, selectedDayKey, filterMethod, onlyReview, search]);
 
   const groupedByDay = useMemo(() => {
     const groups = new Map<string, { heading: string; total: number; items: Tx[] }>();
@@ -467,8 +501,8 @@ export default function Home() {
   }, [hoveredCat, filterCategory, categorySummary]);
 
   const approxLocalBytes = useMemo(
-    () => rows.reduce((sum, r) => sum + JSON.stringify(r).length + 64, 0),
-    [rows]
+    () => allRows.reduce((sum, r) => sum + JSON.stringify(r).length + 64, 0),
+    [allRows]
   );
 
   async function auth(kind: 'signIn' | 'signUp') {
@@ -512,6 +546,7 @@ export default function Home() {
       setNote('');
       setCategory('Other');
       setShowAddModal(false);
+      setUndoTxId(null);
       setMessage('Expense saved.');
       load();
     }
@@ -538,10 +573,67 @@ export default function Home() {
     load();
   }
 
-  async function removeTx(id: string) {
+  async function moveToTrash(id: string) {
+    const { error } = await db
+      .from('transactions')
+      .update({ trashed: true, trashed_at: new Date().toISOString() })
+      .eq('id', id);
+    if (error) {
+      if (error.message.toLowerCase().includes('trashed')) {
+        setMessage('Run updated web/supabase/schema.sql to enable Trash recovery.');
+      } else {
+        setMessage(formatDbError(error.message));
+      }
+      return;
+    }
+    setUndoTxId(id);
+    setMessage('Transaction moved to Trash.');
+    load();
+  }
+
+  async function restoreFromTrash(id: string) {
+    const { error } = await db
+      .from('transactions')
+      .update({ trashed: false, trashed_at: null })
+      .eq('id', id);
+    if (error) setMessage(formatDbError(error.message));
+    else {
+      setUndoTxId(null);
+      setMessage('Transaction restored.');
+      load();
+    }
+  }
+
+  async function deleteForever(id: string) {
     const { error } = await db.from('transactions').delete().eq('id', id);
     if (error) setMessage(formatDbError(error.message));
     else load();
+  }
+
+  async function emptyTrash() {
+    if (trashedRows.length === 0) return;
+    const ids = trashedRows.map((t) => t.id);
+    const { error } = await db.from('transactions').delete().in('id', ids);
+    if (error) setMessage(formatDbError(error.message));
+    else {
+      setMessage('Trash emptied.');
+      load();
+    }
+  }
+
+  function exportJsonBackup() {
+    const payload = JSON.stringify(
+      { app: 'SpendFlow', exported_at: new Date().toISOString(), transactions: allRows },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `SpendFlow_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   if (!session) {
@@ -558,7 +650,7 @@ export default function Home() {
             </div>
             <h1>Welcome back</h1>
             <p className="mutedText">
-              Track GPay, PhonePe, Paytm &amp; credit/debit card payments automatically in your private account.
+              Track GPay, PhonePe, Paytm, Amazon Pay &amp; credit/debit card payments automatically in your private account.
             </p>
             <label className="field">
               <span>Email</span>
@@ -594,6 +686,7 @@ export default function Home() {
   }
 
   const reviewCount = walletRows.filter((r) => r.status === 'needs_review').length;
+  const selectedDayInfo = dailyBars.find((d) => d.key === selectedDayKey);
 
   const timelineSection = (
     <section className="card">
@@ -601,16 +694,37 @@ export default function Home() {
         <div>
           <h2>Transactions ({filteredRows.length})</h2>
           <p className="mutedText">
-            Grouped by day · Shows bank/card issuer &amp; payment method
+            Divided by date &amp; day of the week · Shows app &amp; card issuer
           </p>
         </div>
         <div className="toolbarControls">
+          {selectedDayInfo && (
+            <button
+              type="button"
+              className="btnSmallGhost"
+              onClick={() => setSelectedDayKey(null)}
+            >
+              Day: {selectedDayInfo.fullLabel} ✕
+            </button>
+          )}
           <input
             className="searchField"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search merchant, card, bank, UPI..."
+            placeholder="Search merchant, app, card, UPI..."
           />
+          <select
+            className="selectField"
+            value={filterApp}
+            onChange={(e) => setFilterApp(e.target.value)}
+          >
+            <option value="All">All apps</option>
+            {availableApps.map((app) => (
+              <option key={app} value={app}>
+                {app}
+              </option>
+            ))}
+          </select>
           <select
             className="selectField"
             value={filterMethod}
@@ -646,6 +760,37 @@ export default function Home() {
             Refresh
           </button>
         </div>
+      </div>
+
+      {/* Vibrant Category Pills Strip */}
+      <div className="vibrantCatStrip">
+        <button
+          type="button"
+          className={`vibrantCatPill ${filterCategory === 'All' ? 'selectedNeutral' : ''}`}
+          onClick={() => setFilterCategory('All')}
+        >
+          All
+        </button>
+        {CATEGORIES.map((cat) => {
+          const meta = CATEGORY_META[cat] || CATEGORY_META.Other;
+          const active = filterCategory === cat;
+          return (
+            <button
+              type="button"
+              key={cat}
+              className="vibrantCatPill"
+              style={{
+                background: active ? meta.color : meta.bg,
+                color: active ? '#ffffff' : meta.color,
+                borderColor: active ? meta.color : 'transparent',
+              }}
+              onClick={() => setFilterCategory(active ? 'All' : cat)}
+            >
+              <CategoryGlyph category={cat} />
+              <span>{cat}</span>
+            </button>
+          );
+        })}
       </div>
 
       {groupedByDay.length === 0 ? (
@@ -716,6 +861,10 @@ export default function Home() {
                           className="inlineCatSelect"
                           value={r.category}
                           onChange={(e) => updateCategory(r, e.target.value)}
+                          style={{
+                            color: meta.color,
+                            borderColor: meta.bg,
+                          }}
                         >
                           {CATEGORIES.map((c) => (
                             <option key={c} value={c}>
@@ -729,8 +878,8 @@ export default function Home() {
                         <button
                           type="button"
                           className="deleteIconBtn"
-                          onClick={() => removeTx(r.id)}
-                          title="Delete transaction"
+                          onClick={() => moveToTrash(r.id)}
+                          title="Move to Trash"
                         >
                           ✕
                         </button>
@@ -790,6 +939,18 @@ export default function Home() {
               <span>☰</span>
               <span>Transactions</span>
               <span className="sideCount">{rows.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`sideNavItem ${navSection === 'trash' ? 'active' : ''}`}
+              onClick={() => {
+                setNavSection('trash');
+                setMobileMenuOpen(false);
+              }}
+            >
+              <span>🗑</span>
+              <span>Trash</span>
+              <span className="sideCount">{trashedRows.length}</span>
             </button>
             <button
               type="button"
@@ -875,30 +1036,124 @@ export default function Home() {
             {message && (
               <div className="toastBanner">
                 <span>{message}</span>
-                <button type="button" onClick={() => setMessage('')}>
-                  ✕
-                </button>
+                <div className="toastActions">
+                  {undoTxId && (
+                    <button
+                      type="button"
+                      className="undoBtn"
+                      onClick={() => restoreFromTrash(undoTxId)}
+                    >
+                      Undo
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMessage('');
+                      setUndoTxId(null);
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
               </div>
             )}
 
-            {navSection === 'storage' ? (
+            {navSection === 'trash' ? (
+              <section className="card">
+                <div className="cardHead">
+                  <div>
+                    <h2>Trash ({trashedRows.length})</h2>
+                    <p className="mutedText">
+                      Recover accidentally deleted transactions or delete them permanently
+                    </p>
+                  </div>
+                  {trashedRows.length > 0 && (
+                    <button
+                      type="button"
+                      className="btnGhost"
+                      onClick={emptyTrash}
+                    >
+                      Empty Trash
+                    </button>
+                  )}
+                </div>
+                {trashedRows.length === 0 ? (
+                  <div className="emptyState">Trash is empty.</div>
+                ) : (
+                  <div className="txList">
+                    {trashedRows.map((r) => {
+                      const meta = CATEGORY_META[r.category] || CATEGORY_META.Other;
+                      return (
+                        <div className="txRow" key={r.id}>
+                          <div className="txMain">
+                            <span
+                              className="catIconCircle"
+                              style={{ color: meta.color, background: meta.bg }}
+                            >
+                              <CategoryGlyph category={r.category} />
+                            </span>
+                            <div className="txDetails">
+                              <strong>{r.merchant || 'Payment'}</strong>
+                              <div className="txSub">
+                                <span>{r.category}</span>
+                                <span>· {r.app_name || r.source}</span>
+                                <span>· {new Date(r.occurred_at).toLocaleString('en-IN')}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="txControls">
+                            <strong className="expenseAmt">
+                              -{formatInr(Number(r.amount), 2)}
+                            </strong>
+                            <button
+                              type="button"
+                              className="btnPrimary"
+                              onClick={() => restoreFromTrash(r.id)}
+                            >
+                              Restore
+                            </button>
+                            <button
+                              type="button"
+                              className="btnGhost"
+                              onClick={() => deleteForever(r.id)}
+                            >
+                              Delete Forever
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            ) : navSection === 'storage' ? (
               <section className="storageGrid">
                 <div className="card">
                   <div className="cardHead">
                     <div>
                       <h2>Database Storage Usage</h2>
                       <p className="mutedText">
-                        Supabase PostgreSQL database &amp; your account footprint
+                        Supabase PostgreSQL database &amp; JSON backup
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      className="btnGhost"
-                      onClick={loadStorageStats}
-                      disabled={storageLoading}
-                    >
-                      {storageLoading ? 'Refreshing...' : 'Refresh'}
-                    </button>
+                    <div className="headerBtns">
+                      <button
+                        type="button"
+                        className="btnGhost"
+                        onClick={exportJsonBackup}
+                      >
+                        Export JSON Backup
+                      </button>
+                      <button
+                        type="button"
+                        className="btnGhost"
+                        onClick={loadStorageStats}
+                        disabled={storageLoading}
+                      >
+                        {storageLoading ? 'Refreshing...' : 'Refresh'}
+                      </button>
+                    </div>
                   </div>
 
                   {storageError && (
@@ -912,7 +1167,7 @@ export default function Home() {
                       totalDb > 0
                         ? Math.min(100, Math.max(1, (totalDb / quota) * 100))
                         : 0;
-                    const myCount = storageStats?.my_transactions_count ?? rows.length;
+                    const myCount = storageStats?.my_transactions_count ?? allRows.length;
                     const myRules = storageStats?.my_rules_count ?? 0;
                     const myBytes =
                       storageStats?.my_estimated_bytes ?? approxLocalBytes;
@@ -977,11 +1232,11 @@ export default function Home() {
                       </p>
                     </div>
                     <div className="privacyItem">
-                      <strong>Shared project quota</strong>
+                      <strong>Local-only option on Android</strong>
                       <p className="mutedText">
-                        Everyone using the same Supabase project shares the
-                        project&apos;s 500 MB Free Tier storage limit shown on the
-                        left.
+                        Android users who prefer zero cloud sync can enable{' '}
+                        <strong>Local-Only Mode</strong> in the app&apos;s Storage
+                        tab and use <strong>Backup &amp; Restore</strong> anytime.
                       </p>
                     </div>
                   </div>
@@ -1015,7 +1270,7 @@ export default function Home() {
                       <span className="walletBadge mint">{walletTotals.upiCount} txns</span>
                     </div>
                     <strong className="walletAmount">{formatInr(walletTotals.upi, 2)}</strong>
-                    <span className="walletHint">GPay · PhonePe · Paytm</span>
+                    <span className="walletHint">GPay · PhonePe · Amazon Pay</span>
                   </button>
 
                   <button
@@ -1191,31 +1446,84 @@ export default function Home() {
                       <div className="cardHead">
                         <div>
                           <h2>Last 7 Days</h2>
-                          <p className="mutedText">Daily spending rhythm</p>
+                          <p className="mutedText">Click any bar to filter that day</p>
                         </div>
+                        {selectedDayKey && (
+                          <button
+                            type="button"
+                            className="btnSmallGhost"
+                            onClick={() => setSelectedDayKey(null)}
+                          >
+                            Clear day
+                          </button>
+                        )}
                       </div>
                       <div className="barChart">
                         {dailyBars.map((d) => {
                           const heightPct = Math.max(
-                            6,
+                            8,
                             Math.round((d.total / maxDaily) * 100)
                           );
+                          const isSelected = selectedDayKey === d.key;
                           return (
-                            <div className="barCol" key={d.key}>
+                            <button
+                              type="button"
+                              className={`barCol ${isSelected ? 'selected' : ''}`}
+                              key={d.key}
+                              onClick={() =>
+                                setSelectedDayKey(isSelected ? null : d.key)
+                              }
+                            >
                               <span className="barVal">
                                 {d.total > 0 ? formatInr(d.total) : ''}
                               </span>
                               <div className="barSlot">
                                 <div
-                                  className={`barStick ${d.total > 0 ? 'filled' : ''}`}
+                                  className={`barStick ${d.total > 0 ? 'filled' : ''} ${isSelected ? 'selected' : ''}`}
                                   style={{ height: `${heightPct}%` }}
                                 />
                               </div>
                               <span className="barLbl">{d.label}</span>
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
+                    </div>
+
+                    <div className="card">
+                      <div className="cardHead">
+                        <div>
+                          <h2>Spending by App / Card</h2>
+                          <p className="mutedText">GPay, PhonePe, Amazon Pay &amp; Cards</p>
+                        </div>
+                      </div>
+                      {appSummary.length === 0 ? (
+                        <p className="mutedText">No payments yet.</p>
+                      ) : (
+                        <div className="merchantStack">
+                          {appSummary.slice(0, 5).map((a) => (
+                            <button
+                              type="button"
+                              className="appLineBtn"
+                              key={a.app}
+                              onClick={() =>
+                                setFilterApp(filterApp === a.app ? 'All' : a.app)
+                              }
+                            >
+                              <div>
+                                <div className="catName">{a.app}</div>
+                                <div className="catMeta">
+                                  {a.count} txn{a.count === 1 ? '' : 's'}
+                                  {a.method ? ` · ${a.method}` : ''}
+                                </div>
+                              </div>
+                              <strong className="expenseAmt">
+                                -{formatInr(a.total)}
+                              </strong>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="card">
@@ -1305,17 +1613,31 @@ export default function Home() {
                   placeholder="e.g. Swiggy, Mutton shop"
                 />
               </label>
-              <label className="field">
+              <div className="field">
                 <span>Category</span>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                >
-                  {CATEGORIES.map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
+                <div className="vibrantCatStrip">
+                  {CATEGORIES.map((x) => {
+                    const meta = CATEGORY_META[x] || CATEGORY_META.Other;
+                    const active = category === x;
+                    return (
+                      <button
+                        type="button"
+                        key={x}
+                        className="vibrantCatPill"
+                        style={{
+                          background: active ? meta.color : meta.bg,
+                          color: active ? '#ffffff' : meta.color,
+                          borderColor: active ? meta.color : 'transparent',
+                        }}
+                        onClick={() => setCategory(x)}
+                      >
+                        <CategoryGlyph category={x} />
+                        <span>{x}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <label className="field">
                 <span>Note (optional)</span>
                 <input

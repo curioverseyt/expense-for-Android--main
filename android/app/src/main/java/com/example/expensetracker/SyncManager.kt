@@ -57,19 +57,32 @@ object SyncManager {
             !key.contains("YOUR_SUPABASE")
     }
 
+    fun isLocalOnly(context: Context): Boolean {
+        return context.getSharedPreferences("expense", Context.MODE_PRIVATE)
+            .getBoolean("local_only_mode", false)
+    }
+
+    fun setLocalOnly(context: Context, enabled: Boolean) {
+        context.getSharedPreferences("expense", Context.MODE_PRIVATE).edit()
+            .putBoolean("local_only_mode", enabled)
+            .apply()
+        ExpenseEvents.notifyChanged()
+    }
+
     fun isSignedIn(context: Context): Boolean {
         val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
         return !prefs.getString("access_token", null).isNullOrBlank()
     }
 
     fun syncAsync(context: Context) {
-        if (!isConfigured(context) || !isSignedIn(context)) return
+        if (isLocalOnly(context) || !isConfigured(context) || !isSignedIn(context)) return
         executor.execute {
             syncBlocking(context)
         }
     }
 
     fun syncBlocking(context: Context, pullRemote: Boolean = false): SyncResult {
+        if (isLocalOnly(context)) return SyncResult(0, 0, "Local-only mode is enabled")
         if (!isConfigured(context)) return SyncResult(0, 0, "Supabase URL/Key not configured")
         val token = Capture.tokenFor(context) ?: return SyncResult(0, 0, "Not signed in")
         val baseUrl = getUrl(context)
@@ -134,6 +147,8 @@ object SyncManager {
                 put("app_name", record.appName)
                 put("upi_id", record.upiId)
                 put("payment_method", record.paymentMethod)
+                put("trashed", record.trashed)
+                put("trashed_at", if (record.trashed && record.trashedAtMs > 0L) Instant.ofEpochMilli(record.trashedAtMs).toString() else JSONObject.NULL)
             }
         }
 
@@ -216,6 +231,10 @@ object SyncManager {
             } catch (_: Exception) {
                 System.currentTimeMillis()
             }
+            val trashedAtIso = o.safeString("trashed_at")
+            val trashedAtMs = if (trashedAtIso.isNotBlank()) {
+                try { Instant.parse(trashedAtIso).toEpochMilli() } catch (_: Exception) { 0L }
+            } else 0L
             val record = ExpenseRecord(
                 id = o.getString("id"),
                 amount = o.getDouble("amount"),
@@ -233,7 +252,9 @@ object SyncManager {
                 status = o.safeString("status", "confirmed"),
                 rawText = o.safeString("raw_text"),
                 synced = true,
-                deleted = false
+                deleted = false,
+                trashed = o.optBoolean("trashed", false),
+                trashedAtMs = trashedAtMs
             )
             db.upsertFromRemote(record)
             count++

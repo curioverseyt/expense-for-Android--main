@@ -698,11 +698,23 @@ body {
 }
 
 .barCol {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100%;
   gap: 6px;
+  padding: 4px 2px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.barCol:hover,
+.barCol.selected {
+  background: var(--mint-soft);
 }
 
 .barVal {
@@ -733,10 +745,81 @@ body {
   background: linear-gradient(180deg, #12c48b 0%, #0ea5e9 100%);
 }
 
+.barStick.selected {
+  background: #0ea5e9;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.25);
+}
+
 .barLbl {
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+}
+
+.appLineBtn {
+  width: 100%;
+  border: 0;
+  background: var(--surface-soft);
+  color: var(--text);
+  font-family: inherit;
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.appLineBtn:hover {
+  background: var(--mint-soft);
+}
+
+.vibrantCatStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.vibrantCatPill {
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.vibrantCatPill:hover {
+  transform: translateY(-1px);
+}
+
+.vibrantCatPill.selectedNeutral {
+  background: var(--text);
+  color: var(--surface);
+}
+
+.toastActions,
+.headerBtns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.undoBtn {
+  background: var(--mint) !important;
+  color: #ffffff !important;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
 }
 
 .merchantStack {

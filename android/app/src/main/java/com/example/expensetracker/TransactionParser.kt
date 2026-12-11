@@ -116,7 +116,7 @@ object TransactionParser {
         val utr = extractUtr(combined)
         val paymentMethod = detectPaymentMethod(combined, upiId, packageName)
         val cardLast4 = if (paymentMethod.contains("Card", ignoreCase = true)) extractCardLast4(combined) else ""
-        val baseAppName = detectAppName(packageName, sender, combined)
+        val baseAppName = detectAppName(packageName, sender, combined, upiId, paymentMethod)
         val appName = if (cardLast4.isNotBlank() && !baseAppName.contains(cardLast4)) {
             "$baseAppName ••$cardLast4"
         } else {
@@ -199,8 +199,54 @@ object TransactionParser {
         }
     }
 
-    private fun detectAppName(packageName: String, sender: String, combined: String): String {
+    private fun detectUpiAppFromTextOrVpa(combined: String, upiId: String): String? {
+        val lower = combined.lowercase(Locale.ROOT)
+        when {
+            "google pay" in lower || "gpay" in lower -> return "Google Pay"
+            "phonepe" in lower -> return "PhonePe"
+            "amazon pay" in lower -> return "Amazon Pay"
+            "paytm" in lower -> return "Paytm"
+            "whatsapp" in lower -> return "WhatsApp Pay"
+            "cred" in lower -> return "CRED"
+            "bhim" in lower -> return "BHIM"
+            "super.money" in lower -> return "Super.money"
+            "jupiter" in lower -> return "Jupiter"
+            "fampay" in lower -> return "FamPay"
+            "slice" in lower -> return "Slice"
+            "navi" in lower -> return "Navi"
+            "mobikwik" in lower -> return "MobiKwik"
+            "freecharge" in lower -> return "Freecharge"
+        }
+        val handle = upiId.substringAfter('@', "").lowercase(Locale.ROOT)
+        return when {
+            handle.startsWith("ok") -> "Google Pay"
+            handle in setOf("ybl", "ibl", "axl") -> "PhonePe"
+            handle == "paytm" || handle.startsWith("pt") -> "Paytm"
+            handle in setOf("apl", "rapl") -> "Amazon Pay"
+            handle.startsWith("wa") -> "WhatsApp Pay"
+            handle == "cred" -> "CRED"
+            handle == "jupiteraxis" -> "Jupiter"
+            handle == "fampay" -> "FamPay"
+            handle == "naviaxis" -> "Navi"
+            handle == "upi" -> "BHIM"
+            else -> null
+        }
+    }
+
+    private fun detectAppName(
+        packageName: String,
+        sender: String,
+        combined: String,
+        upiId: String,
+        paymentMethod: String
+    ): String {
         SUPPORTED_PAYMENT_PACKAGES[packageName]?.let { return it }
+
+        // For UPI alerts received via SMS / Google Messages, detect the UPI app (GPay, PhonePe, Amazon Pay, Paytm...) first
+        if (paymentMethod == "UPI") {
+            detectUpiAppFromTextOrVpa(combined, upiId)?.let { return it }
+        }
+
         if (sender.isNotBlank()) {
             val cleanSender = sender.replace(Regex("^[A-Z]{2}-"), "").trim()
             detectBankIssuer(cleanSender)?.let { return it }
@@ -209,19 +255,7 @@ object TransactionParser {
             return cleanSender.take(24)
         }
         detectBankIssuer(combined)?.let { return it }
-        val lower = combined.lowercase(Locale.ROOT)
-        return when {
-            "google pay" in lower || "gpay" in lower -> "Google Pay"
-            "phonepe" in lower -> "PhonePe"
-            "paytm" in lower -> "Paytm"
-            "bhim" in lower -> "BHIM"
-            "amazon pay" in lower -> "Amazon Pay"
-            "cred" in lower -> "CRED"
-            "slice" in lower -> "Slice"
-            "jupiter" in lower -> "Jupiter"
-            "fi money" in lower -> "Fi"
-            else -> "UPI / Bank"
-        }
+        return detectUpiAppFromTextOrVpa(combined, upiId) ?: "UPI / Bank"
     }
 
     private fun detectPaymentMethod(combined: String, upiId: String, packageName: String): String {

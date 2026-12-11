@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.abs
@@ -27,7 +29,9 @@ data class ExpenseRecord(
     val status: String,
     val rawText: String,
     val synced: Boolean,
-    val deleted: Boolean
+    val deleted: Boolean,
+    val trashed: Boolean = false,
+    val trashedAtMs: Long = 0L
 )
 
 data class MerchantRule(
@@ -48,6 +52,7 @@ data class CaptureLogEntry(
 data class LocalStorageStats(
     val dbBytes: Long,
     val transactionsCount: Int,
+    val trashedCount: Int,
     val rulesCount: Int,
     val logsCount: Int,
     val pendingSyncCount: Int
@@ -69,7 +74,7 @@ object ExpenseEvents {
 }
 
 class ExpenseDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 2) {
+    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -92,7 +97,9 @@ class ExpenseDatabase private constructor(context: Context) :
                 status TEXT NOT NULL DEFAULT 'needs_review',
                 raw_text TEXT NOT NULL DEFAULT '',
                 synced INTEGER NOT NULL DEFAULT 0,
-                deleted INTEGER NOT NULL DEFAULT 0
+                deleted INTEGER NOT NULL DEFAULT 0,
+                trashed INTEGER NOT NULL DEFAULT 0,
+                trashed_at_ms INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -139,6 +146,10 @@ class ExpenseDatabase private constructor(context: Context) :
                 """.trimIndent()
             )
         }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE transactions ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE transactions ADD COLUMN trashed_at_ms INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     @Synchronized
@@ -155,7 +166,7 @@ class ExpenseDatabase private constructor(context: Context) :
             if (c.moveToFirst()) return CaptureSaveResult.Duplicate
         }
 
-        // 2. UTR / UPI Reference deduplication (exact 12-digit UTR match across any time gap)
+        // 2. UTR / UPI Reference deduplication
         if (parsed.utr.isNotBlank()) {
             db.rawQuery(
                 """
@@ -240,6 +251,8 @@ class ExpenseDatabase private constructor(context: Context) :
             put("raw_text", parsed.rawText)
             put("synced", 0)
             put("deleted", 0)
+            put("trashed", 0)
+            put("trashed_at_ms", 0L)
         }
         db.insertOrThrow("transactions", null, cv)
         ExpenseEvents.notifyChanged()
@@ -265,6 +278,7 @@ class ExpenseDatabase private constructor(context: Context) :
             put("currency", "INR")
             put("merchant", merchant.ifBlank { "Cash expense" })
             put("upi_id", "")
+            put("utr", "")
             put("category", category.ifBlank { "Other" })
             put("source", source)
             put("app_name", if (source == "cash") "Cash" else "Manual")
@@ -277,6 +291,8 @@ class ExpenseDatabase private constructor(context: Context) :
             put("raw_text", "")
             put("synced", 0)
             put("deleted", 0)
+            put("trashed", 0)
+            put("trashed_at_ms", 0L)
         }
         writableDatabase.insertOrThrow("transactions", null, cv)
         ExpenseEvents.notifyChanged()
@@ -300,6 +316,47 @@ class ExpenseDatabase private constructor(context: Context) :
         }
         writableDatabase.update("transactions", cv, "id = ?", arrayOf(id))
         ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun moveToTrash(id: String) {
+        val cv = ContentValues().apply {
+            put("trashed", 1)
+            put("trashed_at_ms", System.currentTimeMillis())
+            put("synced", 0)
+        }
+        writableDatabase.update("transactions", cv, "id = ?", arrayOf(id))
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun restoreFromTrash(id: String) {
+        val cv = ContentValues().apply {
+            put("trashed", 0)
+            put("trashed_at_ms", 0L)
+            put("synced", 0)
+        }
+        writableDatabase.update("transactions", cv, "id = ?", arrayOf(id))
+        ExpenseEvents.notifyChanged()
+    }
+
+    @Synchronized
+    fun emptyTrash() {
+        for (tx in getTrashedTransactions()) {
+            markDeleted(tx.id)
+        }
+    }
+
+    @Synchronized
+    fun getTrashedTransactions(): List<ExpenseRecord> {
+        val list = mutableListOf<ExpenseRecord>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM transactions WHERE deleted = 0 AND trashed = 1 ORDER BY trashed_at_ms DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) list.add(readRow(c))
+        }
+        return list
     }
 
     @Synchronized
@@ -395,7 +452,7 @@ class ExpenseDatabase private constructor(context: Context) :
         query: String? = null,
         limit: Int = 500
     ): List<ExpenseRecord> {
-        val where = mutableListOf("deleted = 0")
+        val where = mutableListOf("deleted = 0", "trashed = 0")
         val args = mutableListOf<String>()
 
         if (sinceMs > 0L) {
@@ -459,7 +516,6 @@ class ExpenseDatabase private constructor(context: Context) :
     @Synchronized
     fun upsertFromRemote(record: ExpenseRecord) {
         val db = writableDatabase
-        // Skip if locally pending changes or pending delete exist
         db.rawQuery("SELECT synced, deleted FROM transactions WHERE id = ? OR fingerprint = ? LIMIT 1", arrayOf(record.id, record.fingerprint)).use { c ->
             if (c.moveToFirst()) {
                 val synced = c.getInt(0) == 1
@@ -485,6 +541,8 @@ class ExpenseDatabase private constructor(context: Context) :
             put("raw_text", record.rawText)
             put("synced", 1)
             put("deleted", 0)
+            put("trashed", if (record.trashed) 1 else 0)
+            put("trashed_at_ms", record.trashedAtMs)
         }
         db.insertWithOnConflict("transactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -523,9 +581,13 @@ class ExpenseDatabase private constructor(context: Context) :
             else -> existingMethod.ifBlank { parsed.paymentMethod }
         }
         val betterApp = when {
-            newIsCard && !oldIsCard -> parsed.appName
-            parsed.appName.contains("••") && !existingApp.contains("••") -> parsed.appName
             existingApp.isBlank() || existingApp == "UPI / Bank" -> parsed.appName
+            parsed.appName.isBlank() || parsed.appName == "UPI / Bank" -> existingApp
+            existingApp.equals(parsed.appName, ignoreCase = true) -> existingApp
+            existingApp.contains(parsed.appName, ignoreCase = true) -> existingApp
+            parsed.appName.contains(existingApp, ignoreCase = true) -> parsed.appName
+            newIsCard && !oldIsCard -> "$existingApp · ${parsed.appName}"
+            !newIsCard && oldIsCard -> "${parsed.appName} · $existingApp"
             else -> existingApp
         }
 
@@ -578,7 +640,9 @@ class ExpenseDatabase private constructor(context: Context) :
             status = c.getString(c.getColumnIndexOrThrow("status")),
             rawText = c.getString(c.getColumnIndexOrThrow("raw_text")),
             synced = c.getInt(c.getColumnIndexOrThrow("synced")) == 1,
-            deleted = c.getInt(c.getColumnIndexOrThrow("deleted")) == 1
+            deleted = c.getInt(c.getColumnIndexOrThrow("deleted")) == 1,
+            trashed = c.getInt(c.getColumnIndexOrThrow("trashed")) == 1,
+            trashedAtMs = c.getLong(c.getColumnIndexOrThrow("trashed_at_ms"))
         )
     }
 
@@ -631,10 +695,14 @@ class ExpenseDatabase private constructor(context: Context) :
         val dbFile = context.getDatabasePath("expenses.db")
         val dbBytes = if (dbFile.exists()) dbFile.length() else 0L
         var txCount = 0
+        var trashedCount = 0
         var rulesCount = 0
         var logsCount = 0
-        readableDatabase.rawQuery("SELECT COUNT(*) FROM transactions WHERE deleted = 0", null).use { c ->
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM transactions WHERE deleted = 0 AND trashed = 0", null).use { c ->
             if (c.moveToFirst()) txCount = c.getInt(0)
+        }
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM transactions WHERE deleted = 0 AND trashed = 1", null).use { c ->
+            if (c.moveToFirst()) trashedCount = c.getInt(0)
         }
         readableDatabase.rawQuery("SELECT COUNT(*) FROM merchant_rules", null).use { c ->
             if (c.moveToFirst()) rulesCount = c.getInt(0)
@@ -645,10 +713,124 @@ class ExpenseDatabase private constructor(context: Context) :
         return LocalStorageStats(
             dbBytes = dbBytes,
             transactionsCount = txCount,
+            trashedCount = trashedCount,
             rulesCount = rulesCount,
             logsCount = logsCount,
             pendingSyncCount = getPendingSyncCount()
         )
+    }
+
+    @Synchronized
+    fun exportBackupJson(): String {
+        val root = JSONObject()
+        root.put("app", "SpendFlow")
+        root.put("version", 1)
+        root.put("exported_at", Instant.now().toString())
+
+        val txArray = JSONArray()
+        readableDatabase.rawQuery("SELECT * FROM transactions WHERE deleted = 0 ORDER BY occurred_at_ms DESC", null).use { c ->
+            while (c.moveToNext()) {
+                val r = readRow(c)
+                txArray.put(
+                    JSONObject().apply {
+                        put("id", r.id)
+                        put("amount", r.amount)
+                        put("currency", r.currency)
+                        put("merchant", r.merchant)
+                        put("upi_id", r.upiId)
+                        put("category", r.category)
+                        put("source", r.source)
+                        put("app_name", r.appName)
+                        put("payment_method", r.paymentMethod)
+                        put("note", r.note)
+                        put("occurred_at_ms", r.occurredAtMs)
+                        put("occurred_at_iso", r.occurredAtIso)
+                        put("fingerprint", r.fingerprint)
+                        put("status", r.status)
+                        put("raw_text", r.rawText)
+                        put("trashed", r.trashed)
+                        put("trashed_at_ms", r.trashedAtMs)
+                    }
+                )
+            }
+        }
+        root.put("transactions", txArray)
+
+        val rulesArray = JSONArray()
+        for (rule in getRules()) {
+            rulesArray.put(
+                JSONObject().apply {
+                    put("pattern", rule.pattern)
+                    put("category", rule.category)
+                    put("updated_at_ms", rule.updatedAtMs)
+                }
+            )
+        }
+        root.put("merchant_rules", rulesArray)
+        return root.toString(2)
+    }
+
+    @Synchronized
+    fun importBackupJson(jsonText: String): Pair<Int, Int> {
+        val root = JSONObject(jsonText)
+        val db = writableDatabase
+        var txImported = 0
+        var rulesImported = 0
+
+        val txArray = root.optJSONArray("transactions") ?: JSONArray()
+        for (i in 0 until txArray.length()) {
+            val o = txArray.getJSONObject(i)
+            val id = o.optString("id", UUID.randomUUID().toString())
+            val fp = o.optString("fingerprint", id)
+            val exists = db.rawQuery(
+                "SELECT id FROM transactions WHERE id = ? OR fingerprint = ? LIMIT 1",
+                arrayOf(id, fp)
+            ).use { c -> c.moveToFirst() }
+            if (exists) continue
+
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("amount", o.getDouble("amount"))
+                put("currency", o.optString("currency", "INR"))
+                put("merchant", o.optString("merchant", "Expense"))
+                put("upi_id", o.optString("upi_id", ""))
+                put("utr", "")
+                put("category", o.optString("category", "Other"))
+                put("source", o.optString("source", "manual"))
+                put("app_name", o.optString("app_name", ""))
+                put("payment_method", o.optString("payment_method", "UPI"))
+                put("note", o.optString("note", ""))
+                put("occurred_at_ms", o.optLong("occurred_at_ms", System.currentTimeMillis()))
+                put("occurred_at_iso", o.optString("occurred_at_iso", Instant.now().toString()))
+                put("fingerprint", fp)
+                put("status", o.optString("status", "confirmed"))
+                put("raw_text", o.optString("raw_text", ""))
+                put("synced", 0)
+                put("deleted", 0)
+                put("trashed", if (o.optBoolean("trashed", false)) 1 else 0)
+                put("trashed_at_ms", o.optLong("trashed_at_ms", 0L))
+            }
+            db.insert("transactions", null, cv)
+            txImported++
+        }
+
+        val rulesArray = root.optJSONArray("merchant_rules") ?: JSONArray()
+        for (i in 0 until rulesArray.length()) {
+            val r = rulesArray.getJSONObject(i)
+            val pattern = CategoryClassifier.normalizePattern(r.optString("pattern", ""))
+            val cat = r.optString("category", "")
+            if (pattern.length >= 2 && cat.isNotBlank()) {
+                val cv = ContentValues().apply {
+                    put("pattern", pattern)
+                    put("category", cat)
+                    put("updated_at_ms", r.optLong("updated_at_ms", System.currentTimeMillis()))
+                }
+                db.insertWithOnConflict("merchant_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                rulesImported++
+            }
+        }
+        ExpenseEvents.notifyChanged()
+        return txImported to rulesImported
     }
 
     companion object {

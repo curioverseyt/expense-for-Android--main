@@ -16,6 +16,8 @@ create table if not exists public.transactions (
  fingerprint text not null,
  status text not null default 'needs_review' check (status in ('needs_review','confirmed')),
  raw_text text,
+ trashed boolean not null default false,
+ trashed_at timestamptz,
  created_at timestamptz not null default now(),
  unique(user_id, fingerprint)
 );
@@ -23,6 +25,8 @@ create table if not exists public.transactions (
 alter table public.transactions add column if not exists upi_id text;
 alter table public.transactions add column if not exists app_name text;
 alter table public.transactions add column if not exists payment_method text;
+alter table public.transactions add column if not exists trashed boolean not null default false;
+alter table public.transactions add column if not exists trashed_at timestamptz;
 
 create index if not exists transactions_user_date_idx on public.transactions(user_id, occurred_at desc);
 
