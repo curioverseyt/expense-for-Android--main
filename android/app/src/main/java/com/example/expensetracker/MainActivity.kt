@@ -19,6 +19,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,7 +43,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -78,6 +81,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("expense", Context.MODE_PRIVATE)
+        val openAddOnLaunch = intent?.getBooleanExtra("open_add_expense", false) == true
         setContent {
             var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", false)) }
             val scheme = if (darkTheme) {
@@ -107,6 +111,7 @@ class MainActivity : ComponentActivity() {
                 ExpenseTrackerApp(
                     smsPermission = smsPermission,
                     darkTheme = darkTheme,
+                    openAddInitially = openAddOnLaunch,
                     onToggleTheme = {
                         darkTheme = !darkTheme
                         prefs.edit().putBoolean("dark_theme", darkTheme).apply()
@@ -143,6 +148,7 @@ private enum class WalletBucket(val title: String, val subtitle: String) {
 fun ExpenseTrackerApp(
     smsPermission: ActivityResultLauncher<String>,
     darkTheme: Boolean,
+    openAddInitially: Boolean = false,
     onToggleTheme: () -> Unit
 ) {
     val context = LocalContext.current
@@ -169,7 +175,7 @@ fun ExpenseTrackerApp(
     var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted(context)) }
 
     var editingExpense by remember { mutableStateOf<ExpenseRecord?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(openAddInitially) }
 
     fun reloadAll() {
         allTransactions = db.getTransactions(limit = 1000)
@@ -228,17 +234,16 @@ fun ExpenseTrackerApp(
                 ),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
+                        Image(
+                            painter = painterResource(id = R.drawable.brand_logo_full),
+                            contentDescription = "Expense Tracker Logo",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(MintPrimary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("₹", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                        }
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
                         Column {
-                            Text("SpendFlow", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                            Text("Expense Tracker", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                             Text(
                                 if (notifEnabled) "Auto-capture active" else "Tap Setup to enable UPI capture",
                                 style = MaterialTheme.typography.labelSmall,
@@ -921,6 +926,7 @@ private fun OverviewTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TimelineTab(
     transactions: List<ExpenseRecord>,
@@ -942,9 +948,16 @@ private fun TimelineTab(
     onDeleteForever: (String) -> Unit,
     onEmptyTrash: () -> Unit
 ) {
+    var showFiltersDialog by remember { mutableStateOf(false) }
+
     val availableApps = remember(transactions) {
         listOf("All") + transactions.map { it.appName.ifBlank { it.source } }.distinct().sorted()
     }
+    val activeFilterCount = (if (selectedCategory != "All") 1 else 0) +
+        (if (selectedMethod != "All") 1 else 0) +
+        (if (selectedApp != "All") 1 else 0)
+    val reviewCount = remember(transactions) { transactions.count { it.status == "needs_review" } }
+
     val filtered = remember(transactions, selectedCategory, selectedMethod, selectedApp, onlyNeedsReview, searchQuery) {
         transactions.filter { tx ->
             val catOk = selectedCategory == "All" || tx.category == selectedCategory
@@ -992,85 +1005,187 @@ private fun TimelineTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                label = { Text("Search merchant, card, bank, UPI ID...") },
+                label = { Text("Search merchant, card, app, UPI ID...") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(
-                        selected = showTrash,
-                        onClick = { onToggleTrash(!showTrash) },
-                        label = { Text("🗑 Trash (${trashedTransactions.size})") }
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = onlyNeedsReview && !showTrash,
-                        onClick = {
-                            onToggleTrash(false)
-                            onToggleNeedsReview(!onlyNeedsReview)
-                        },
-                        label = { Text("Needs Review") }
-                    )
-                }
-                items(listOf("All", "UPI", "Credit Card", "Debit Card", "Cash")) { method ->
-                    FilterChip(
-                        selected = selectedMethod == method && !showTrash,
-                        onClick = {
-                            onToggleTrash(false)
-                            onMethodSelect(method)
-                        },
-                        label = { Text(if (method == "All") "All Methods" else method) }
-                    )
-                }
-            }
-            if (!showTrash && availableApps.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(availableApps) { app ->
-                        FilterChip(
-                            selected = selectedApp == app,
-                            onClick = { onAppSelect(app) },
-                            label = { Text(if (app == "All") "All Apps" else app) }
+            // Single zero-scroll action row fitting cleanly on mobile width
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !showTrash && activeFilterCount > 0,
+                    onClick = {
+                        onToggleTrash(false)
+                        showFiltersDialog = true
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text(
+                            if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
+                )
+                FilterChip(
+                    selected = onlyNeedsReview && !showTrash,
+                    onClick = {
+                        onToggleTrash(false)
+                        onToggleNeedsReview(!onlyNeedsReview)
+                    },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text(
+                            if (reviewCount > 0) "Review ($reviewCount)" else "Review",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                FilterChip(
+                    selected = showTrash,
+                    onClick = { onToggleTrash(!showTrash) },
+                    modifier = Modifier.weight(1f),
+                    label = {
+                        Text(
+                            "🗑 (${trashedTransactions.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
             }
-            if (!showTrash) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = selectedCategory == "All",
+            if (!showTrash && activeFilterCount > 0) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (selectedCategory != "All") {
+                        val c = categoryColor(selectedCategory)
+                        AssistChip(
                             onClick = { onCategorySelect("All") },
-                            label = { Text("All Categories") }
+                            label = { Text("${categoryGlyph(selectedCategory)} $selectedCategory ✕", color = c, fontWeight = FontWeight.Bold) }
                         )
                     }
-                    items(CategoryClassifier.CATEGORIES) { cat ->
-                        val c = categoryColor(cat)
-                        val selected = selectedCategory == cat
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) c else c.copy(alpha = 0.14f),
-                            modifier = Modifier.clickable { onCategorySelect(cat) }
+                    if (selectedMethod != "All") {
+                        AssistChip(
+                            onClick = { onMethodSelect("All") },
+                            label = { Text("$selectedMethod ✕") }
+                        )
+                    }
+                    if (selectedApp != "All") {
+                        AssistChip(
+                            onClick = { onAppSelect("All") },
+                            label = { Text("$selectedApp ✕") }
+                        )
+                    }
+                    TextButton(onClick = {
+                        onCategorySelect("All")
+                        onMethodSelect("All")
+                        onAppSelect("All")
+                    }) {
+                        Text("Clear all")
+                    }
+                }
+            }
+        }
+
+        if (showFiltersDialog) {
+            AlertDialog(
+                onDismissRequest = { showFiltersDialog = false },
+                title = { Text("Filter Transactions", fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text("Payment Method", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(categoryGlyph(cat), fontSize = 13.sp)
-                                Text(
-                                    cat,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selected) Color.White else c
+                            listOf("All", "UPI", "UPI Lite", "Credit Card", "Debit Card", "Cash").forEach { method ->
+                                FilterChip(
+                                    selected = selectedMethod == method,
+                                    onClick = { onMethodSelect(method) },
+                                    label = { Text(if (method == "All") "All Methods" else method) }
                                 )
                             }
                         }
+
+                        if (availableApps.size > 1) {
+                            Text("App / Card Issuer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableApps.forEach { app ->
+                                    FilterChip(
+                                        selected = selectedApp == app,
+                                        onClick = { onAppSelect(app) },
+                                        label = { Text(if (app == "All") "All Apps" else app) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Text("Category", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = selectedCategory == "All",
+                                onClick = { onCategorySelect("All") },
+                                label = { Text("All Categories") }
+                            )
+                            CategoryClassifier.CATEGORIES.forEach { cat ->
+                                val color = categoryColor(cat)
+                                val isSelected = selectedCategory == cat
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSelected) color else color.copy(alpha = 0.13f),
+                                    modifier = Modifier
+                                        .border(
+                                            width = if (isSelected) 0.dp else 1.dp,
+                                            color = if (isSelected) Color.Transparent else color.copy(alpha = 0.35f),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable { onCategorySelect(if (isSelected) "All" else cat) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(categoryGlyph(cat), fontSize = 13.sp)
+                                        Text(
+                                            cat,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) Color.White else color
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
+                },
+                confirmButton = {
+                    Button(onClick = { showFiltersDialog = false }) { Text("Apply") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        onCategorySelect("All")
+                        onMethodSelect("All")
+                        onAppSelect("All")
+                        showFiltersDialog = false
+                    }) { Text("Reset") }
                 }
-            }
+            )
         }
 
         if (showTrash) {
@@ -1285,6 +1400,25 @@ private fun StorageTab(
     var cloudStats by remember { mutableStateOf<CloudStorageStats?>(null) }
     var loading by remember { mutableStateOf(false) }
     var backupMsg by remember { mutableStateOf("") }
+    var showStatementDialog by remember { mutableStateOf(false) }
+    var statementText by remember { mutableStateOf("") }
+
+    val statementFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val msg = withContext(Dispatchers.IO) {
+                    try {
+                        val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
+                        val res = StatementImporter.importTextOrCsv(context, content)
+                        "Imported ${res.added} expense(s) (${res.skippedDuplicates} duplicates skipped)"
+                    } catch (e: Exception) {
+                        "Import failed: ${e.message}"
+                    }
+                }
+                backupMsg = msg
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
@@ -1381,6 +1515,23 @@ private fun StorageTab(
                             onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
                             modifier = Modifier.weight(1f)
                         ) { Text("Restore Backup") }
+                    }
+                    HorizontalDivider()
+                    Text("Import Statement / UPI Lite History", fontWeight = FontWeight.Bold)
+                    Text(
+                        "For payments under ₹500 without SMS: paste UPI/bank lines or import a CSV statement.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showStatementDialog = true },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Paste Text") }
+                        OutlinedButton(
+                            onClick = { statementFileLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Import CSV") }
                     }
                     if (backupMsg.isNotBlank()) {
                         Text(backupMsg, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
@@ -1518,6 +1669,42 @@ private fun StorageTab(
                 }
             }
         }
+    }
+
+    if (showStatementDialog) {
+        AlertDialog(
+            onDismissRequest = { showStatementDialog = false },
+            title = { Text("Paste Statement / UPI Lines", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Paste lines copied from GPay, Amazon Pay, Paytm, PhonePe, or bank statements:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = statementText,
+                        onValueChange = { statementText = it },
+                        minLines = 4,
+                        maxLines = 8,
+                        placeholder = { Text("Paid ₹40 to Chai Point via Amazon Pay\nPaid ₹85 to Metro via UPI Lite") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) { StatementImporter.importTextOrCsv(context, statementText) }
+                        backupMsg = "Imported ${res.added} expense(s) (${res.skippedDuplicates} duplicates skipped)"
+                        statementText = ""
+                        showStatementDialog = false
+                    }
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStatementDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -2157,8 +2344,8 @@ private fun bucketFor(tx: ExpenseRecord): WalletBucket {
     val src = tx.source.lowercase(Locale.ROOT)
     return when {
         src == "cash" || src == "manual" || method == "cash" -> WalletBucket.CASH
-        "card" in method || method == "net banking" || method == "bank" || src in setOf("card_alert", "bank_alert", "net_banking") -> WalletBucket.BANK
-        method == "upi" || src == "notification" -> WalletBucket.UPI
+        "card" in method || method == "net banking" || method == "bank" || src in setOf("card_alert", "net_banking") -> WalletBucket.BANK
+        "upi" in method || method == "wallet" || src == "notification" -> WalletBucket.UPI
         else -> WalletBucket.BANK
     }
 }

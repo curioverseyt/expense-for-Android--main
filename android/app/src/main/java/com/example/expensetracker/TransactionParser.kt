@@ -13,6 +13,11 @@ data class ParsedExpense(
     val rawText: String
 )
 
+data class ParseAttemptResult(
+    val expense: ParsedExpense? = null,
+    val ignoreReason: String = ""
+)
+
 object TransactionParser {
 
     val SUPPORTED_PAYMENT_PACKAGES: Map<String, String> = mapOf(
@@ -45,12 +50,26 @@ object TransactionParser {
         "com.kotak811mobilebankingapp.instabanking" to "Kotak811"
     )
 
-    private val IGNORE_PATTERNS = listOf(
-        Regex("(?i)\\b(otp|one time password|verification code|cvv|mpin|upi pin)\\b"),
-        Regex("(?i)\\b(has requested|is requesting|requesting|collect request|requested\\s+(?:₹|rs\\.?|inr)|approve request|payment request)\\b"),
-        Regex("(?i)\\b(failed|declined|unsuccessful|cancelled|canceled|not completed|expired|timed out)\\b"),
-        Regex("(?i)\\b(win up ?to|cashback up ?to|scratch card|reward unlocked|pre-approved|apply now|flat \\d+% off|offer valid|due on|bill reminder)\\b"),
-        Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|money received|cashback received|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|credited to your|has been credited|your (?:a/c|acct|account).*?credited)\\b")
+    val EMAIL_CLIENT_PACKAGES: Set<String> = setOf(
+        "com.google.android.gm",
+        "com.microsoft.office.outlook",
+        "com.yahoo.mobile.client.android.mail"
+    )
+
+    private val HARD_IGNORE_PATTERNS = listOf(
+        "OTP / PIN" to Regex("(?i)\\b(otp|one time password|verification code|cvv|mpin|upi pin)\\b"),
+        "Payment request" to Regex("(?i)\\b(has requested|is requesting|requesting|collect request|requested\\s+(?:₹|rs\\.?|inr)|approve request|payment request)\\b"),
+        "Failed/Cancelled" to Regex("(?i)\\b(failed|declined|unsuccessful|cancelled|canceled|not completed|expired|timed out|reversed)\\b"),
+        "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|due on|bill reminder|unsubscribe|statement is generated)\\b")
+    )
+
+    private val INCOMING_OR_REWARD_PATTERNS = listOf(
+        "Incoming credit" to Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|money received|cashback received|your cashback of|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|credited to your|your (?:a/c|acct|account|wallet).*?credited)\\b"),
+        "Reward/Scratch card" to Regex("(?i)\\b(win up ?to|cashback up ?to|scratch card|reward unlocked|you won a reward|earned as part of)\\b")
+    )
+
+    private val STRONG_OUTGOING_DEBIT = Regex(
+        "(?i)\\b(has been debited|is debited|balance is debited|debited\\s+(?:for|by|with|via|from)|you paid|you sent|amt sent|spent on|paid\\s+(?:₹|rs\\.?|inr))\\b"
     )
 
     private val EXPENSE_KEYWORDS = Regex(
@@ -59,7 +78,7 @@ object TransactionParser {
 
     private val AMOUNT_REGEX_LIST = listOf(
         Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for)?|paid|payment of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)?\\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)")
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with)?|paid|payment of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)?\\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)")
     )
 
     private val UPI_ID_REGEX = Regex(
@@ -68,35 +87,43 @@ object TransactionParser {
 
     private val VPA_EXPLICIT_REGEX = Regex("(?i)\\bvpa\\s+([a-z0-9._-]{2,}@[a-z0-9]+)\\b")
 
-    private val UTR_REGEX = Regex("(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:\\s*no)?|rrn|txn\\s*id)[:.\\s/-]*([0-9]{12})\\b")
+    private val UTR_REGEX = Regex(
+        "(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:erence)?\\s*(?:no\\.?|number)?(?:\\s+is)?|rrn|txn\\s*id)[:.\\s/-]*([0-9]{12})\\b"
+    )
 
     private val GENERIC_APP_TITLES = setOf(
         "google pay", "gpay", "phonepe", "paytm", "bhim", "amazon pay", "cred",
         "whatsapp", "fampay", "jupiter", "fi", "slice", "navi", "super.money",
         "mobikwik", "freecharge", "payment successful", "transaction alert", "upi payment",
-        "messages", "google messages", "messaging"
+        "messages", "google messages", "messaging", "gmail", "outlook"
     )
 
     fun isSupportedPaymentPackage(packageName: String): Boolean {
         return packageName in SUPPORTED_PAYMENT_PACKAGES
     }
 
-    fun looksLikeExpenseAlert(text: String): Boolean {
-        if (text.isBlank()) return false
-        if (IGNORE_PATTERNS.any { it.containsMatchIn(text) }) return false
-        val hasExpenseWord = EXPENSE_KEYWORDS.containsMatchIn(text)
-        val hasCurrency = Regex("(?i)(₹|INR|Rs\\.?)").containsMatchIn(text)
-        return hasExpenseWord && (hasCurrency || Regex("(?i)(debited|spent|paid|sent)").containsMatchIn(text))
+    fun isEmailPackage(packageName: String): Boolean {
+        return packageName in EMAIL_CLIENT_PACKAGES
     }
 
-    fun parse(
+    fun looksLikeExpenseAlert(text: String): Boolean {
+        if (text.isBlank()) return false
+        if (HARD_IGNORE_PATTERNS.any { it.second.containsMatchIn(text) }) return false
+        val hasStrongDebit = STRONG_OUTGOING_DEBIT.containsMatchIn(text)
+        if (!hasStrongDebit && INCOMING_OR_REWARD_PATTERNS.any { it.second.containsMatchIn(text) }) return false
+        val hasExpenseWord = EXPENSE_KEYWORDS.containsMatchIn(text)
+        val hasCurrency = Regex("(?i)(₹|INR|Rs\\.?)").containsMatchIn(text)
+        return hasExpenseWord && (hasCurrency || hasStrongDebit)
+    }
+
+    fun parseDetailed(
         title: String = "",
         text: String = "",
         bigText: String = "",
         packageName: String = "",
         sender: String = "",
         occurredAtMs: Long = System.currentTimeMillis()
-    ): ParsedExpense? {
+    ): ParseAttemptResult {
         val combined = listOf(title, text, bigText)
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -105,12 +132,33 @@ object TransactionParser {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        if (combined.isBlank()) return null
-        if (IGNORE_PATTERNS.any { it.containsMatchIn(combined) }) return null
-        if (!EXPENSE_KEYWORDS.containsMatchIn(combined)) return null
+        if (combined.isBlank()) return ParseAttemptResult(ignoreReason = "Empty text")
 
-        val amount = extractAmount(combined) ?: return null
-        if (amount <= 0.0 || amount > 10_000_000.0) return null
+        for ((label, regex) in HARD_IGNORE_PATTERNS) {
+            if (regex.containsMatchIn(combined)) {
+                return ParseAttemptResult(ignoreReason = "Ignored ($label)")
+            }
+        }
+
+        val hasStrongDebit = STRONG_OUTGOING_DEBIT.containsMatchIn(combined)
+        for ((label, regex) in INCOMING_OR_REWARD_PATTERNS) {
+            if (regex.containsMatchIn(combined)) {
+                // Only override if it's an explicit outgoing debit that happens to mention a secondary promo/credit
+                if (!hasStrongDebit || label == "Incoming credit") {
+                    return ParseAttemptResult(ignoreReason = "Ignored ($label)")
+                }
+            }
+        }
+
+        if (!EXPENSE_KEYWORDS.containsMatchIn(combined)) {
+            return ParseAttemptResult(ignoreReason = "Ignored (no debit keyword)")
+        }
+
+        val amount = extractAmount(combined)
+            ?: return ParseAttemptResult(ignoreReason = "Ignored (no amount found)")
+        if (amount <= 0.0 || amount > 10_000_000.0) {
+            return ParseAttemptResult(ignoreReason = "Ignored (amount out of range)")
+        }
 
         val upiId = extractUpiId(combined)
         val utr = extractUtr(combined)
@@ -124,16 +172,29 @@ object TransactionParser {
         }
         val merchant = extractMerchant(title, combined, upiId, appName)
 
-        return ParsedExpense(
-            amount = amount,
-            merchant = merchant,
-            upiId = upiId,
-            utr = utr,
-            appName = appName,
-            paymentMethod = paymentMethod,
-            occurredAtMs = occurredAtMs,
-            rawText = combined.take(1000)
+        return ParseAttemptResult(
+            expense = ParsedExpense(
+                amount = amount,
+                merchant = merchant,
+                upiId = upiId,
+                utr = utr,
+                appName = appName,
+                paymentMethod = paymentMethod,
+                occurredAtMs = occurredAtMs,
+                rawText = combined.take(1000)
+            )
         )
+    }
+
+    fun parse(
+        title: String = "",
+        text: String = "",
+        bigText: String = "",
+        packageName: String = "",
+        sender: String = "",
+        occurredAtMs: Long = System.currentTimeMillis()
+    ): ParsedExpense? {
+        return parseDetailed(title, text, bigText, packageName, sender, occurredAtMs).expense
     }
 
     private fun extractUtr(text: String): String {
@@ -171,6 +232,7 @@ object TransactionParser {
     private fun detectBankIssuer(text: String): String? {
         val lower = text.lowercase(Locale.ROOT)
         return when {
+            "apay" in lower || "amazon pay" in lower || "juspay" in lower -> "Amazon Pay"
             "yes bank" in lower || "yesbank" in lower || "yesbk" in lower -> "Yes Bank"
             "hdfc" in lower -> "HDFC Bank"
             "icici" in lower -> "ICICI Bank"
@@ -202,9 +264,9 @@ object TransactionParser {
     private fun detectUpiAppFromTextOrVpa(combined: String, upiId: String): String? {
         val lower = combined.lowercase(Locale.ROOT)
         when {
+            "amazon pay" in lower || "apay" in lower || "juspay" in lower -> return "Amazon Pay"
             "google pay" in lower || "gpay" in lower -> return "Google Pay"
             "phonepe" in lower -> return "PhonePe"
-            "amazon pay" in lower -> return "Amazon Pay"
             "paytm" in lower -> return "Paytm"
             "whatsapp" in lower -> return "WhatsApp Pay"
             "cred" in lower -> return "CRED"
@@ -242,8 +304,7 @@ object TransactionParser {
     ): String {
         SUPPORTED_PAYMENT_PACKAGES[packageName]?.let { return it }
 
-        // For UPI alerts received via SMS / Google Messages, detect the UPI app (GPay, PhonePe, Amazon Pay, Paytm...) first
-        if (paymentMethod == "UPI") {
+        if (paymentMethod.startsWith("UPI")) {
             detectUpiAppFromTextOrVpa(combined, upiId)?.let { return it }
         }
 
@@ -264,12 +325,14 @@ object TransactionParser {
         val isCreditCard = Regex("(?i)\\b(credit\\s*card|creditcard|credit\\s*a/c|c/c|cc|sbi\\s*card|onecard|amex|american\\s*express)\\b").containsMatchIn(combined)
         val isDebitCard = Regex("(?i)\\b(debit\\s*card|debitcard|debit\\s*a/c|d/c|dc|atm\\s*(?:wdl|withdrawn|cash)|pos\\s*(?:txn|purchase|spend))\\b").containsMatchIn(combined)
         val isGenericCard = Regex("(?i)(?:\\bcard\\s*(?:no\\.?|ending|#|xx|x|\\*|•)?\\s*[x*•]*\\d{2,4}|\\b(?:visa|mastercard|rupay)\\s*card\\b)").containsMatchIn(combined)
+        val isUpiLite = Regex("(?i)\\bupi\\s*lite\\b").containsMatchIn(combined)
 
         return when {
             isCreditCard -> "Credit Card"
             isDebitCard -> "Debit Card"
             isGenericCard -> "Card"
-            upiId.isNotBlank() || "upi" in lower || appHint in setOf(
+            isUpiLite -> "UPI Lite"
+            upiId.isNotBlank() || "upi" in lower || "apay wallet" in lower || appHint in setOf(
                 "Google Pay", "PhonePe", "Paytm", "BHIM", "Amazon Pay", "CRED",
                 "WhatsApp Pay", "FamPay", "Jupiter", "Fi", "Slice", "Navi", "Super.money"
             ) -> "UPI"
@@ -280,13 +343,9 @@ object TransactionParser {
 
     private fun extractMerchant(title: String, combined: String, upiId: String, appName: String): String {
         val merchantRegexes = listOf(
-            // "Paid ₹250 to Swiggy via UPI" / "Sent Rs. 500 to Ramesh Kumar on 08-12-26"
             Regex("(?i)(?:paid|sent|transferred|trf|spent)\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|towards)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful)|[.;,\\n]|$)"),
-            // "debited ... Info: UPI/Zomato" or "trf to SWIGGY Refno" or "at AMAZON PAY on"
             Regex("(?i)(?:trf\\s+to|transfer\\s+to|info:\\s*(?:upi/)?|merchant[:\\s]+|paid\\s+at|spent\\s+at|towards|to\\s+vpa)\\s*([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|refno|upi|txn|credited|avl|bal|using|a/c|acct|dated)|[.;,\\n]|$)"),
-            // Fallback: "; ZOMATO credited"
             Regex("(?i);\\s*([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,35})\\s+credited\\b"),
-            // General "to <Merchant>" or "at <Merchant>"
             Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct)|[.;,\\n]|$)")
         )
 
@@ -298,7 +357,6 @@ object TransactionParser {
             }
         }
 
-        // Check notification title (GPay/PhonePe often put the recipient name in title)
         val cleanTitle = cleanMerchantName(title)
         val looksLikeSmsSender = Regex("^[A-Za-z]{2}-[A-Za-z0-9-]+$").matches(cleanTitle)
         if (cleanTitle.isNotBlank() &&
@@ -310,7 +368,6 @@ object TransactionParser {
             return cleanTitle
         }
 
-        // Derive readable name from UPI ID if available (e.g. "swiggy@icici" -> "swiggy")
         if (upiId.isNotBlank()) {
             val handlePart = upiId.substringBefore('@')
                 .replace(Regex("[._-]+"), " ")
@@ -335,7 +392,7 @@ object TransactionParser {
     private fun isNoiseMerchant(candidate: String): Boolean {
         val lower = candidate.lowercase(Locale.ROOT)
         return lower.length < 2 ||
-            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak") ||
+            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak", "apay", "wallet") ||
             Regex("^(?:xx|x|\\*)?\\d+$").matches(lower)
     }
 }

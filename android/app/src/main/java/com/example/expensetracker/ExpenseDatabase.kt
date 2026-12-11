@@ -203,7 +203,7 @@ class ExpenseDatabase private constructor(context: Context) :
             SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method
             FROM transactions
             WHERE deleted = 0
-              AND source IN ('notification', 'sms')
+              AND source IN ('notification', 'sms', 'bank_alert')
               AND occurred_at_ms BETWEEN ? AND ?
             ORDER BY occurred_at_ms DESC
             """.trimIndent(),

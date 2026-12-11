@@ -35,35 +35,44 @@ class PaymentNotificationListener : NotificationListenerService() {
         if ((flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val extras = sbn.notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()
+            ?.takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
         val sub = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val summary = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
+        val info = extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString().orEmpty()
+        val ticker = sbn.notification.tickerText?.toString().orEmpty()
         val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim() }
             ?.filter { it.isNotBlank() }
             ?.joinToString(" ")
             .orEmpty()
 
-        val combined = listOf(title, text, big, sub, lines)
+        val combined = listOf(title, text, big, sub, summary, info, lines, ticker)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(" ")
         if (combined.isBlank()) return
 
-        val shouldInspect = TransactionParser.isSupportedPaymentPackage(pkg) ||
-            TransactionParser.looksLikeExpenseAlert(combined)
+        val shouldInspect = when {
+            TransactionParser.isSupportedPaymentPackage(pkg) -> true
+            TransactionParser.isEmailPackage(pkg) -> TransactionParser.looksLikeExpenseAlert(combined)
+            else -> TransactionParser.looksLikeExpenseAlert(combined)
+        }
         if (!shouldInspect) return
 
         val timestamp = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
         val appContext = applicationContext
+        val sourceType = if (TransactionParser.isEmailPackage(pkg)) "bank_alert" else "notification"
         worker.execute {
             Capture.captureAndStore(
                 context = appContext,
                 title = title,
                 text = text,
-                bigText = listOf(big, sub, lines).filter { it.isNotBlank() }.joinToString(" "),
-                source = "notification",
+                bigText = listOf(big, sub, summary, info, lines, ticker).filter { it.isNotBlank() }.joinToString(" "),
+                source = sourceType,
                 packageName = pkg,
                 occurredAtMs = timestamp
             )

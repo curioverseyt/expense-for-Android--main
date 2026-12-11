@@ -65,7 +65,7 @@ object Capture {
         val origin = TransactionParser.SUPPORTED_PAYMENT_PACKAGES[packageName]
             ?: sender.ifBlank { packageName.ifBlank { source } }
 
-        val parsed = TransactionParser.parse(
+        val attempt = TransactionParser.parseDetailed(
             title = title,
             text = text,
             bigText = bigText,
@@ -73,9 +73,15 @@ object Capture {
             sender = sender,
             occurredAtMs = occurredAtMs
         )
+        val parsed = attempt.expense
         if (parsed == null) {
             if (preview.isNotBlank()) {
-                db.logCaptureAttempt(source, origin, "Ignored (non-debit / OTP / promo)", preview)
+                db.logCaptureAttempt(
+                    source,
+                    origin,
+                    attempt.ignoreReason.ifBlank { "Ignored (non-debit)" },
+                    preview
+                )
             }
             return CaptureOutcome.Ignored
         }

@@ -9,7 +9,7 @@ const jakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: 'SpendFlow · Smart Expense Tracker',
+  title: 'Expense Tracker · Smart UPI & Card Analytics',
   description: 'Automatic UPI & bank expense tracking with smart categorization',
 };
 

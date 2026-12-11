@@ -87,12 +87,11 @@ function getWalletBucket(tx: Tx): WalletFilter {
     method === 'net banking' ||
     method === 'bank' ||
     src === 'card_alert' ||
-    src === 'bank_alert' ||
     src === 'net_banking'
   ) {
     return 'card';
   }
-  if (method === 'upi' || src === 'notification') return 'upi';
+  if (method.includes('upi') || method === 'wallet' || src === 'notification') return 'upi';
   return 'card';
 }
 
@@ -641,12 +640,8 @@ export default function Home() {
       <div className={dark ? 'appRoot dark' : 'appRoot'}>
         <main className="authShell">
           <section className="authCard">
-            <div className="brandRow">
-              <div className="brandMark">₹</div>
-              <div>
-                <div className="brandTitle">SpendFlow</div>
-                <div className="brandSub">Automatic UPI &amp; Card Expense Tracker</div>
-              </div>
+            <div className="authLogoWrap">
+              <img src="/logo-full.png" alt="Expense Tracker" className="fullLogoImg" />
             </div>
             <h1>Welcome back</h1>
             <p className="mutedText">
@@ -732,6 +727,7 @@ export default function Home() {
           >
             <option value="All">All methods</option>
             <option value="UPI">UPI</option>
+            <option value="UPI Lite">UPI Lite</option>
             <option value="Credit Card">Credit Card</option>
             <option value="Debit Card">Debit Card</option>
             <option value="Card">All Cards</option>
@@ -901,10 +897,10 @@ export default function Home() {
         <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}>
           <div className="sidebarBrand">
             <div className="brandRow">
-              <div className="brandMark">₹</div>
+              <img src="/logo-full.png" alt="Expense Tracker" className="sidebarLogoImg" />
               <div>
-                <div className="brandTitle">SpendFlow</div>
-                <div className="brandSub">Personal Finance</div>
+                <div className="brandTitle">Expense Tracker</div>
+                <div className="brandSub">Smart UPI &amp; Cards</div>
               </div>
             </div>
             <button

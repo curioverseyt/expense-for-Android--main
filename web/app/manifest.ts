@@ -2,8 +2,8 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: 'SpendFlow · Smart Expense Tracker',
-    short_name: 'SpendFlow',
+    name: 'Expense Tracker · Smart UPI & Card Analytics',
+    short_name: 'Expense Tracker',
     description: 'Automatic UPI & bank expense tracking with smart categorization',
     start_url: '/',
     display: 'standalone',

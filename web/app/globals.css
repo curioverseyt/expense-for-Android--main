@@ -197,6 +197,28 @@ body {
   gap: 12px;
 }
 
+.authLogoWrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.fullLogoImg {
+  width: 112px;
+  height: 112px;
+  border-radius: 26px;
+  object-fit: cover;
+  box-shadow: 0 12px 28px rgba(5, 50, 71, 0.28);
+}
+
+.sidebarLogoImg {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  object-fit: cover;
+  box-shadow: 0 6px 16px rgba(5, 50, 71, 0.2);
+}
+
 .brandMark {
   width: 40px;
   height: 40px;

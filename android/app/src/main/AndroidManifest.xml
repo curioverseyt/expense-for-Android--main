@@ -9,6 +9,7 @@
   android:theme="@android:style/Theme.Material.Light.NoActionBar">
   <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
   <service android:name=".PaymentNotificationListener" android:label="SpendFlow payment capture" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter><meta-data android:name="android.service.notification" android:resource="@xml/notification_listener_config"/></service>
+  <service android:name=".ExpenseTileService" android:label="Log Expense" android:icon="@mipmap/ic_launcher_round" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" android:exported="true"><intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter></service>
   <receiver android:name=".BankSmsReceiver" android:permission="android.permission.BROADCAST_SMS" android:exported="true"><intent-filter android:priority="500"><action android:name="android.provider.Telephony.SMS_RECEIVED"/></intent-filter></receiver>
  </application>
 </manifest>

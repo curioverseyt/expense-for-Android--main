@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">SpendFlow</string>
+    <string name="app_name">Expense Tracker</string>
     <string name="supabase_url">https://YOUR_PROJECT.supabase.co</string>
     <string name="supabase_anon_key">YOUR_SUPABASE_ANON_KEY</string>
 </resources>
