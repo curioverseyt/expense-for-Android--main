@@ -219,8 +219,9 @@ export default function Home() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [amount, setAmount] = useState('');
   const [merchant, setMerchant] = useState('');
-  const [category, setCategory] = useState('Other');
+  const [category, setCategory] = useState('Food & Groceries');
   const [note, setNote] = useState('');
+  const [addMethod, setAddMethod] = useState<'Cash' | 'UPI' | 'Credit Card'>('Cash');
 
   const [period, setPeriod] = useState<PeriodKey>('month');
   const [wallet, setWallet] = useState<WalletFilter>('all');
@@ -504,6 +505,20 @@ export default function Home() {
     [allRows]
   );
 
+  const recentMerchants = useMemo(() => {
+    const uniq: string[] = [];
+    for (const r of rows) {
+      const m = (r.merchant || '').trim();
+      if (m && m !== 'Expense' && m !== 'Cash expense' && !uniq.includes(m)) {
+        uniq.push(m);
+        if (uniq.length >= 6) break;
+      }
+    }
+    return uniq.length > 0
+      ? uniq
+      : ['Tea / Snacks', 'Groceries', 'Auto / Cab', 'Lunch', 'Medical Store'];
+  }, [rows]);
+
   async function auth(kind: 'signIn' | 'signUp') {
     setBusy(true);
     setMessage('');
@@ -527,12 +542,12 @@ export default function Home() {
     setBusy(true);
     const { error } = await db.from('transactions').insert({
       amount: Number(amount),
-      merchant: merchant || 'Cash expense',
+      merchant: merchant.trim() || `${addMethod} expense`,
       category,
-      source: 'manual',
-      payment_method: 'Cash',
-      app_name: 'Cash',
-      note: note || null,
+      source: addMethod === 'Cash' ? 'cash' : 'manual',
+      payment_method: addMethod,
+      app_name: addMethod,
+      note: note.trim() || null,
       status: 'confirmed',
       occurred_at: new Date().toISOString(),
       fingerprint: crypto.randomUUID(),
@@ -543,7 +558,7 @@ export default function Home() {
       setAmount('');
       setMerchant('');
       setNote('');
-      setCategory('Other');
+      setCategory('Food & Groceries');
       setShowAddModal(false);
       setUndoTxId(null);
       setMessage('Expense saved.');
@@ -750,7 +765,7 @@ export default function Home() {
             className={`pillBtn ${onlyReview ? 'activeAmber' : ''}`}
             onClick={() => setOnlyReview(!onlyReview)}
           >
-            Needs review ({reviewCount})
+            To Check ({reviewCount})
           </button>
           <button type="button" className="btnGhost" onClick={load}>
             Refresh
@@ -758,14 +773,20 @@ export default function Home() {
         </div>
       </div>
 
-      {/* Vibrant Category Pills Strip */}
-      <div className="vibrantCatStrip">
+      {/* Vibrant Category Tiles */}
+      <div className="catTileGridTimeline">
         <button
           type="button"
-          className={`vibrantCatPill ${filterCategory === 'All' ? 'selectedNeutral' : ''}`}
+          className={`catTileCard ${filterCategory === 'All' ? 'active' : ''}`}
           onClick={() => setFilterCategory('All')}
         >
-          All
+          <span
+            className="catTileIcon"
+            style={{ background: 'rgba(18, 196, 139, 0.14)', color: '#12c48b' }}
+          >
+            ✦
+          </span>
+          <span className="catTileLabel">All</span>
         </button>
         {CATEGORIES.map((cat) => {
           const meta = CATEGORY_META[cat] || CATEGORY_META.Other;
@@ -774,16 +795,16 @@ export default function Home() {
             <button
               type="button"
               key={cat}
-              className="vibrantCatPill"
-              style={{
-                background: active ? meta.color : meta.bg,
-                color: active ? '#ffffff' : meta.color,
-                borderColor: active ? meta.color : 'transparent',
-              }}
+              className={`catTileCard ${active ? 'active' : ''}`}
               onClick={() => setFilterCategory(active ? 'All' : cat)}
             >
-              <CategoryGlyph category={cat} />
-              <span>{cat}</span>
+              <span
+                className="catTileIcon"
+                style={{ background: meta.bg, color: meta.color }}
+              >
+                <CategoryGlyph category={cat} />
+              </span>
+              <span className="catTileLabel">{cat}</span>
             </button>
           );
         })}
@@ -957,13 +978,13 @@ export default function Home() {
               }}
             >
               <span>⛁</span>
-              <span>Database Storage</span>
+              <span>Storage &amp; Backup</span>
             </button>
           </div>
 
           <div className="sidebarFooter">
             <div className="userCard">
-              <div className="userLabel">Private Account (RLS)</div>
+              <div className="userLabel">Your Private Account</div>
               <div className="userEmail">{session.user.email}</div>
             </div>
             <button
@@ -1128,9 +1149,9 @@ export default function Home() {
                 <div className="card">
                   <div className="cardHead">
                     <div>
-                      <h2>Database Storage Usage</h2>
+                      <h2>Storage &amp; Backup</h2>
                       <p className="mutedText">
-                        Supabase PostgreSQL database &amp; JSON backup
+                        Online space used &amp; save a backup copy
                       </p>
                     </div>
                     <div className="headerBtns">
@@ -1139,7 +1160,7 @@ export default function Home() {
                         className="btnGhost"
                         onClick={exportJsonBackup}
                       >
-                        Export JSON Backup
+                        Download Backup
                       </button>
                       <button
                         type="button"
@@ -1174,10 +1195,10 @@ export default function Home() {
                             <strong>
                               {totalDb > 0
                                 ? `${formatBytes(totalDb)} used of ${formatBytes(quota)}`
-                                : 'Run schema.sql RPC for exact DB size'}
+                                : 'Online storage ready'}
                             </strong>
                             <span>
-                              {totalDb > 0 ? `${pct.toFixed(2)}%` : '500 MB Free Tier'}
+                              {totalDb > 0 ? `${pct.toFixed(2)}%` : '500 MB Free Space'}
                             </span>
                           </div>
                           <div className="quotaTrack">
@@ -1190,15 +1211,15 @@ export default function Home() {
 
                         <div className="storageStatsRow">
                           <div className="statMini">
-                            <span>Your Transactions</span>
+                            <span>Saved Expenses</span>
                             <strong>{myCount}</strong>
                           </div>
                           <div className="statMini">
-                            <span>Your Merchant Rules</span>
+                            <span>Remembered Shops</span>
                             <strong>{myRules}</strong>
                           </div>
                           <div className="statMini">
-                            <span>Your Row Data Size</span>
+                            <span>Your Space Used</span>
                             <strong>{formatBytes(myBytes)}</strong>
                           </div>
                         </div>
@@ -1210,29 +1231,28 @@ export default function Home() {
                 <div className="card">
                   <div className="cardHead">
                     <div>
-                      <h2>Account Isolation &amp; Sharing</h2>
+                      <h2>Is My Data Private?</h2>
                       <p className="mutedText">
-                        How data stays private if you share this app
+                        What happens when you share this app with others
                       </p>
                     </div>
                   </div>
                   <div className="privacyList">
                     <div className="privacyItem">
-                      <strong>Private per user account</strong>
+                      <strong>Private for every person</strong>
                       <p className="mutedText">
-                        Row Level Security (RLS) is active on{' '}
-                        <code>transactions</code> and <code>merchant_rules</code>.
-                        Signed in as <strong>{session.user.email}</strong> — other
-                        users who sign up with their own email cannot see your
-                        expenses, and you cannot see theirs.
+                        Signed in as <strong>{session.user.email}</strong> — if
+                        a friend installs the app and makes their own login,
+                        they only see their own expenses, never yours.
                       </p>
                     </div>
                     <div className="privacyItem">
-                      <strong>Local-only option on Android</strong>
+                      <strong>Phone-only mode on Android</strong>
                       <p className="mutedText">
-                        Android users who prefer zero cloud sync can enable{' '}
-                        <strong>Local-Only Mode</strong> in the app&apos;s Storage
-                        tab and use <strong>Backup &amp; Restore</strong> anytime.
+                        People who do not want online sync can turn on{' '}
+                        <strong>Keep Only on Phone (Offline)</strong> in the
+                        Android app&apos;s Storage tab and save backup files
+                        anytime.
                       </p>
                     </div>
                   </div>
@@ -1579,7 +1599,12 @@ export default function Home() {
         >
           <div className="modalCard" onClick={(e) => e.stopPropagation()}>
             <div className="cardHead">
-              <h2>Add Cash / Manual Expense</h2>
+              <div>
+                <h2>New Expense</h2>
+                <p className="mutedText">
+                  Just 4 steps: Amount, Category, Paid to, and Note.
+                </p>
+              </div>
               <button
                 type="button"
                 className="deleteIconBtn"
@@ -1589,29 +1614,43 @@ export default function Home() {
               </button>
             </div>
             <form onSubmit={addExpense} className="modalForm">
-              <label className="field">
-                <span>Amount (₹)</span>
-                <input
-                  required
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="500"
-                />
-              </label>
-              <label className="field">
-                <span>Paid to / Merchant</span>
-                <input
-                  value={merchant}
-                  onChange={(e) => setMerchant(e.target.value)}
-                  placeholder="e.g. Swiggy, Mutton shop"
-                />
-              </label>
+              <div className="contextChipsRow">
+                {(['Cash', 'UPI', 'Credit Card'] as const).map((m) => (
+                  <button
+                    type="button"
+                    key={m}
+                    className={`contextChipBtn ${addMethod === m ? 'active' : ''}`}
+                    onClick={() => setAddMethod(m)}
+                  >
+                    {m === 'Cash' ? '💵 Cash' : m === 'UPI' ? '📲 UPI' : '💳 Card'}
+                  </button>
+                ))}
+                <span className="contextChipBtn">📅 Today</span>
+              </div>
+
+              <div className="amountHeroCard">
+                <span className="amountHeroCaption">1. AMOUNT SPENT (INR)</span>
+                <div className="amountHeroInputWrap">
+                  <span className="amountHeroPrefix">- ₹</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="amountHeroInput"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="0"
+                  />
+                </div>
+              </div>
+
               <div className="field">
-                <span>Category</span>
-                <div className="vibrantCatStrip">
+                <div className="stepLabelRow">
+                  <span>2. Category *</span>
+                  <span className="stepSelectedMint">{category}</span>
+                </div>
+                <div className="catTileGrid">
                   {CATEGORIES.map((x) => {
                     const meta = CATEGORY_META[x] || CATEGORY_META.Other;
                     const active = category === x;
@@ -1619,41 +1658,55 @@ export default function Home() {
                       <button
                         type="button"
                         key={x}
-                        className="vibrantCatPill"
-                        style={{
-                          background: active ? meta.color : meta.bg,
-                          color: active ? '#ffffff' : meta.color,
-                          borderColor: active ? meta.color : 'transparent',
-                        }}
+                        className={`catTileCard ${active ? 'active' : ''}`}
                         onClick={() => setCategory(x)}
                       >
-                        <CategoryGlyph category={x} />
-                        <span>{x}</span>
+                        <span
+                          className="catTileIcon"
+                          style={{ background: meta.bg, color: meta.color }}
+                        >
+                          <CategoryGlyph category={x} />
+                        </span>
+                        <span className="catTileLabel">{x}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
+
               <label className="field">
-                <span>Note (optional)</span>
+                <span>3. Paid to *</span>
+                <input
+                  value={merchant}
+                  onChange={(e) => setMerchant(e.target.value)}
+                  placeholder="Shop or person (e.g. Swiggy, Tea stall)"
+                />
+                <div className="quickShopChips">
+                  {recentMerchants.map((shop) => (
+                    <button
+                      type="button"
+                      key={shop}
+                      className="quickShopChip"
+                      onClick={() => setMerchant(shop)}
+                    >
+                      {shop}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
+              <label className="field">
+                <span>4. Note (optional)</span>
                 <input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Any extra context"
+                  placeholder="e.g. Lunch with friends, milk 2L"
                 />
               </label>
-              <div className="modalActions">
-                <button
-                  type="button"
-                  className="btnGhost"
-                  onClick={() => setShowAddModal(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btnPrimary" disabled={busy}>
-                  {busy ? 'Saving...' : 'Save Expense'}
-                </button>
-              </div>
+
+              <button type="submit" className="btnPrimary fullSaveBtn" disabled={busy}>
+                {busy ? 'Saving...' : 'Save Expense'}
+              </button>
             </form>
           </div>
         </div>

@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -41,17 +42,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -245,7 +251,7 @@ fun ExpenseTrackerApp(
                         Column {
                             Text("Expense Tracker", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                             Text(
-                                if (notifEnabled) "Auto-capture active" else "Tap Setup to enable UPI capture",
+                                if (notifEnabled) "Auto-tracking active" else "Tap Setup to turn on auto-tracking",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (notifEnabled) MintDark else AmberReview
                             )
@@ -266,7 +272,7 @@ fun ExpenseTrackerApp(
                                 }
                         ) {
                             Text(
-                                "$needsReviewCount review",
+                                "$needsReviewCount to check",
                                 color = Color(0xFF92400E),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
@@ -430,10 +436,24 @@ fun ExpenseTrackerApp(
     }
 
     if (showAddDialog) {
+        val recentMerchants = remember(allTransactions) {
+            allTransactions.map { it.merchant.trim() }
+                .filter { it.isNotBlank() && it != "Expense" && it != "Cash expense" }
+                .distinct()
+                .take(6)
+        }
         AddExpenseDialog(
+            recentMerchants = recentMerchants,
             onDismiss = { showAddDialog = false },
-            onSave = { amount, merchant, category, note ->
-                db.insertManual(amount, merchant, category, note)
+            onSave = { amount, merchant, category, note, method ->
+                db.insertManual(
+                    amount = amount,
+                    merchant = merchant,
+                    category = category,
+                    note = note,
+                    source = if (method == "Cash") "cash" else "manual",
+                    paymentMethod = method
+                )
                 SyncManager.syncAsync(context)
                 showAddDialog = false
             }
@@ -608,9 +628,9 @@ private fun OverviewTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Enable automatic UPI capture", fontWeight = FontWeight.Bold, color = Color(0xFF9A3412))
+                            Text("Turn on automatic tracking", fontWeight = FontWeight.Bold, color = Color(0xFF9A3412))
                             Text(
-                                "Turn on Notification Access so GPay, PhonePe & Paytm payments log automatically.",
+                                "Allow payment alerts so GPay, PhonePe & Paytm expenses save on their own.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF7C2D12)
                             )
@@ -634,15 +654,15 @@ private fun OverviewTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("$needsReviewCount expenses need category review", fontWeight = FontWeight.Bold, color = Color(0xFF92400E))
+                            Text("$needsReviewCount expenses need a quick check", fontWeight = FontWeight.Bold, color = Color(0xFF92400E))
                             Text(
-                                "Categorize once to auto-classify future payments to that UPI ID or merchant.",
+                                "Pick a category once and we'll remember that shop automatically next time.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF78350F)
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = onReviewClick) { Text("Review") }
+                        OutlinedButton(onClick = onReviewClick) { Text("Check") }
                     }
                 }
             }
@@ -948,7 +968,7 @@ private fun TimelineTab(
     onDeleteForever: (String) -> Unit,
     onEmptyTrash: () -> Unit
 ) {
-    var showFiltersDialog by remember { mutableStateOf(false) }
+    var filtersExpanded by remember { mutableStateOf(true) }
 
     val availableApps = remember(transactions) {
         listOf("All") + transactions.map { it.appName.ifBlank { it.source } }.distinct().sorted()
@@ -997,277 +1017,220 @@ private fun TimelineTab(
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                label = { Text("Search merchant, card, app, UPI ID...") },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            // Single zero-scroll action row fitting cleanly on mobile width
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = !showTrash && activeFilterCount > 0,
-                    onClick = {
-                        onToggleTrash(false)
-                        showFiltersDialog = true
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text(
-                            if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    label = { Text("Search shop, card, app, or note...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
-                FilterChip(
-                    selected = onlyNeedsReview && !showTrash,
-                    onClick = {
-                        onToggleTrash(false)
-                        onToggleNeedsReview(!onlyNeedsReview)
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text(
-                            if (reviewCount > 0) "Review ($reviewCount)" else "Review",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                )
-                FilterChip(
-                    selected = showTrash,
-                    onClick = { onToggleTrash(!showTrash) },
-                    modifier = Modifier.weight(1f),
-                    label = {
-                        Text(
-                            "🗑 (${trashedTransactions.size})",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                )
-            }
-            if (!showTrash && activeFilterCount > 0) {
+
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (selectedCategory != "All") {
-                        val c = categoryColor(selectedCategory)
+                    FilterChip(
+                        selected = !showTrash && !onlyNeedsReview,
+                        onClick = {
+                            onToggleTrash(false)
+                            onToggleNeedsReview(false)
+                        },
+                        label = { Text("All (${transactions.size})") }
+                    )
+                    FilterChip(
+                        selected = onlyNeedsReview && !showTrash,
+                        onClick = {
+                            onToggleTrash(false)
+                            onToggleNeedsReview(!onlyNeedsReview)
+                        },
+                        label = { Text(if (reviewCount > 0) "To Check ($reviewCount)" else "To Check") }
+                    )
+                    FilterChip(
+                        selected = showTrash,
+                        onClick = { onToggleTrash(!showTrash) },
+                        label = { Text("🗑 Trash (${trashedTransactions.size})") }
+                    )
+                    if (!showTrash) {
                         AssistChip(
-                            onClick = { onCategorySelect("All") },
-                            label = { Text("${categoryGlyph(selectedCategory)} $selectedCategory ✕", color = c, fontWeight = FontWeight.Bold) }
+                            onClick = { filtersExpanded = !filtersExpanded },
+                            label = {
+                                Text(
+                                    if (filtersExpanded) "Hide Filters ▲"
+                                    else if (activeFilterCount > 0) "Show Filters ($activeFilterCount) ▼"
+                                    else "Show Filters ▼",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         )
                     }
-                    if (selectedMethod != "All") {
-                        AssistChip(
-                            onClick = { onMethodSelect("All") },
-                            label = { Text("$selectedMethod ✕") }
-                        )
-                    }
-                    if (selectedApp != "All") {
-                        AssistChip(
-                            onClick = { onAppSelect("All") },
-                            label = { Text("$selectedApp ✕") }
-                        )
-                    }
-                    TextButton(onClick = {
-                        onCategorySelect("All")
-                        onMethodSelect("All")
-                        onAppSelect("All")
-                    }) {
-                        Text("Clear all")
+                    if (!showTrash && activeFilterCount > 0) {
+                        TextButton(onClick = {
+                            onCategorySelect("All")
+                            onMethodSelect("All")
+                            onAppSelect("All")
+                        }) {
+                            Text("Reset All", color = CoralExpense, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
         }
 
-        if (showFiltersDialog) {
-            AlertDialog(
-                onDismissRequest = { showFiltersDialog = false },
-                title = { Text("Filter Transactions", fontWeight = FontWeight.ExtraBold) },
-                text = {
+        if (!showTrash && filtersExpanded) {
+            item {
+                ElevatedCard(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
                     Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text("Payment Method", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf("All", "UPI", "UPI Lite", "Credit Card", "Debit Card", "Cash").forEach { method ->
-                                FilterChip(
-                                    selected = selectedMethod == method,
-                                    onClick = { onMethodSelect(method) },
-                                    label = { Text(if (method == "All") "All Methods" else method) }
-                                )
-                            }
-                        }
-
-                        if (availableApps.size > 1) {
-                            Text("App / Card Issuer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Paid Using", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                availableApps.forEach { app ->
+                                listOf("All", "UPI", "UPI Lite", "Credit Card", "Debit Card", "Cash").forEach { method ->
                                     FilterChip(
-                                        selected = selectedApp == app,
-                                        onClick = { onAppSelect(app) },
-                                        label = { Text(if (app == "All") "All Apps" else app) }
+                                        selected = selectedMethod == method,
+                                        onClick = { onMethodSelect(if (selectedMethod == method && method != "All") "All" else method) },
+                                        label = { Text(if (method == "All") "All Methods" else method) }
                                     )
                                 }
                             }
                         }
 
-                        Text("Category", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = selectedCategory == "All",
-                                onClick = { onCategorySelect("All") },
-                                label = { Text("All Categories") }
-                            )
-                            CategoryClassifier.CATEGORIES.forEach { cat ->
-                                val color = categoryColor(cat)
-                                val isSelected = selectedCategory == cat
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isSelected) color else color.copy(alpha = 0.13f),
-                                    modifier = Modifier
-                                        .border(
-                                            width = if (isSelected) 0.dp else 1.dp,
-                                            color = if (isSelected) Color.Transparent else color.copy(alpha = 0.35f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable { onCategorySelect(if (isSelected) "All" else cat) }
+                        if (availableApps.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("App or Card", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(categoryGlyph(cat), fontSize = 13.sp)
-                                        Text(
-                                            cat,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) Color.White else color
+                                    availableApps.forEach { app ->
+                                        FilterChip(
+                                            selected = selectedApp == app,
+                                            onClick = { onAppSelect(if (selectedApp == app && app != "All") "All" else app) },
+                                            label = { Text(if (app == "All") "All Apps" else app) }
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = { showFiltersDialog = false }) { Text("Apply") }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        onCategorySelect("All")
-                        onMethodSelect("All")
-                        onAppSelect("All")
-                        showFiltersDialog = false
-                    }) { Text("Reset") }
-                }
-            )
-        }
 
-        if (showTrash) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (trashedTransactions.isNotEmpty()) {
-                    item {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Deleted items can be restored", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
-                            TextButton(onClick = onEmptyTrash) { Text("Empty Trash", color = CoralExpense) }
-                        }
-                    }
-                    items(trashedTransactions, key = { it.id }) { tx ->
-                        ElevatedCard(
-                            shape = RoundedCornerShape(18.dp),
-                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                                        CategoryBadge(tx.category)
-                                        Column {
-                                            Text(tx.merchant.ifBlank { "Expense" }, fontWeight = FontWeight.Bold)
-                                            Text("${tx.category} · ${tx.appName.ifBlank { tx.source }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                                        }
-                                    }
-                                    Text("-${formatInr(tx.amount)}", fontWeight = FontWeight.ExtraBold, color = CoralExpense)
-                                }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = { onDeleteForever(tx.id) }) { Text("Delete Forever", color = CoralExpense) }
-                                    Button(onClick = { onRestoreTrash(tx.id) }) { Text("Restore") }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Category", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                if (selectedCategory != "All") {
+                                    Text(
+                                        "$selectedCategory · Clear",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MintPrimary,
+                                        modifier = Modifier.clickable { onCategorySelect("All") }
+                                    )
+                                } else {
+                                    Text(
+                                        "Tap any category",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                                    )
                                 }
                             }
-                        }
-                    }
-                } else {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                            Text("Trash is empty", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            CategoryTileGrid(
+                                selected = if (selectedCategory == "All") "" else selectedCategory,
+                                onSelect = { cat ->
+                                    onCategorySelect(if (selectedCategory == cat) "All" else cat)
+                                }
+                            )
                         }
                     }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                if (groupedByDay.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                            Text("No matching expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+        }
+
+        if (showTrash) {
+            if (trashedTransactions.isNotEmpty()) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Deleted items can be brought back", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        TextButton(onClick = onEmptyTrash) { Text("Empty Trash", color = CoralExpense) }
+                    }
+                }
+                items(trashedTransactions, key = { it.id }) { tx ->
+                    ElevatedCard(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                    CategoryBadge(tx.category)
+                                    Column {
+                                        Text(tx.merchant.ifBlank { "Expense" }, fontWeight = FontWeight.Bold)
+                                        Text("${tx.category} · ${tx.appName.ifBlank { tx.source }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                    }
+                                }
+                                Text("-${formatInr(tx.amount)}", fontWeight = FontWeight.ExtraBold, color = CoralExpense)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { onDeleteForever(tx.id) }) { Text("Delete Forever", color = CoralExpense) }
+                                Button(onClick = { onRestoreTrash(tx.id) }) { Text("Restore") }
+                            }
                         }
                     }
-                } else {
-                    items(groupedByDay, key = { it.label }) { group ->
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    group.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                                )
-                                Text(
-                                    "-${formatInr(group.total)}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            group.items.forEach { tx ->
-                                ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
-                            }
+                }
+            } else {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        Text("Trash is empty", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
+                }
+            }
+        } else {
+            if (groupedByDay.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        Text("No matching expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
+                }
+            } else {
+                items(groupedByDay, key = { it.label }) { group ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                group.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                            )
+                            Text(
+                                "-${formatInr(group.total)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        group.items.forEach { tx ->
+                            ExpenseRowCard(tx, onClick = { onExpenseClick(tx) })
                         }
                     }
                 }
@@ -1332,7 +1295,7 @@ private fun ExpenseRowCard(tx: ExpenseRecord, onClick: () -> Unit) {
                                     .background(Color(0xFFFEF3C7))
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
-                                Text("Review", color = Color(0xFF92400E), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                Text("Check", color = Color(0xFF92400E), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1478,12 +1441,12 @@ private fun StorageTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Storage Mode & Local Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text("Where Data Is Saved", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Local-Only Mode", fontWeight = FontWeight.Bold)
+                            Text("Keep Only on Phone (Offline)", fontWeight = FontWeight.Bold)
                             Text(
-                                if (localOnlyMode) "Everything stays strictly on your phone (offline)" else "Cloud sync enabled when signed in",
+                                if (localOnlyMode) "Everything stays strictly on your phone" else "Online sync turns on when signed in",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (localOnlyMode) MintDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                             )
@@ -1497,9 +1460,9 @@ private fun StorageTab(
                         )
                     }
                     HorizontalDivider()
-                    Text("Backup & Restore (JSON)", fontWeight = FontWeight.Bold)
+                    Text("Save or Restore Backup File", fontWeight = FontWeight.Bold)
                     Text(
-                        "Export your expenses and learned rules to a file on your phone/Drive, or restore from an earlier backup.",
+                        "Save a copy of your expenses on your phone or Google Drive, or bring them back anytime.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
@@ -1507,19 +1470,19 @@ private fun StorageTab(
                         Button(
                             onClick = {
                                 val stamp = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
-                                exportLauncher.launch("SpendFlow_backup_$stamp.json")
+                                exportLauncher.launch("ExpenseTracker_backup_$stamp.json")
                             },
                             modifier = Modifier.weight(1f)
-                        ) { Text("Backup Data") }
+                        ) { Text("Save Backup") }
                         OutlinedButton(
                             onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
                             modifier = Modifier.weight(1f)
-                        ) { Text("Restore Backup") }
+                        ) { Text("Load Backup") }
                     }
                     HorizontalDivider()
-                    Text("Import Statement / UPI Lite History", fontWeight = FontWeight.Bold)
+                    Text("Add Missing Small Payments", fontWeight = FontWeight.Bold)
                     Text(
-                        "For payments under ₹500 without SMS: paste UPI/bank lines or import a CSV statement.",
+                        "For UPI payments under ₹500 that have no SMS: paste copied lines or pick a bank file.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
@@ -1527,11 +1490,11 @@ private fun StorageTab(
                         OutlinedButton(
                             onClick = { showStatementDialog = true },
                             modifier = Modifier.weight(1f)
-                        ) { Text("Paste Text") }
+                        ) { Text("Paste Lines") }
                         OutlinedButton(
                             onClick = { statementFileLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain")) },
                             modifier = Modifier.weight(1f)
-                        ) { Text("Import CSV") }
+                        ) { Text("Pick File") }
                     }
                     if (backupMsg.isNotBlank()) {
                         Text(backupMsg, style = MaterialTheme.typography.bodySmall, color = MintDark, fontWeight = FontWeight.SemiBold)
@@ -1565,30 +1528,30 @@ private fun StorageTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("On-Device SQLite Storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text("Phone Storage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        "Stored privately on your phone in expenses.db",
+                        "Saved privately on this phone (works with zero internet)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Database file size", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("Space used on phone", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text(formatBytes(localStats.dbBytes), fontWeight = FontWeight.ExtraBold, color = MintPrimary)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Stored transactions", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("Saved expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.transactionsCount}", fontWeight = FontWeight.Bold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Trashed items", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("Items in Trash", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.trashedCount}", fontWeight = FontWeight.Bold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Merchant rules", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("Remembered shops", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.rulesCount}", fontWeight = FontWeight.Bold)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Pending cloud upload", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                        Text("Waiting to sync online", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         Text("${localStats.pendingSyncCount}", fontWeight = FontWeight.Bold)
                     }
                 }
@@ -1602,7 +1565,7 @@ private fun StorageTab(
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Cloud Database (Supabase)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        Text("Online Sync Usage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                         if (isSignedIn) {
                             TextButton(enabled = !loading, onClick = { refreshCloud() }) {
                                 Text(if (loading) "Loading..." else "Refresh")
@@ -1611,13 +1574,13 @@ private fun StorageTab(
                     }
                     if (localOnlyMode) {
                         Text(
-                            "Local-Only Mode is active. Turn off Local-Only Mode above to sync with Supabase.",
+                            "Phone-only mode is ON. Turn it off above whenever you want to sync across phone and website.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
                     } else if (!isSignedIn) {
                         Text(
-                            "Sign in from the Setup tab to view cloud database storage usage.",
+                            "Sign in from the Setup tab to see your online storage usage.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
@@ -1638,11 +1601,11 @@ private fun StorageTab(
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Your cloud transactions", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                Text("Your synced expenses", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                                 Text("${cs.myTransactionsCount}", fontWeight = FontWeight.Bold)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Your cloud data footprint", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                                Text("Your online space", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                                 Text(formatBytes(cs.myEstimatedBytes), fontWeight = FontWeight.Bold)
                             }
                         }
@@ -1657,12 +1620,12 @@ private fun StorageTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Account Privacy & Sharing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text("Is My Data Private?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Text(
                         if (userEmail.isNotBlank())
-                            "Signed in as $userEmail. Supabase Row Level Security (RLS) isolates your data — anyone else who installs this app and signs up with their own email cannot see your expenses."
+                            "Yes — signed in as $userEmail. If you share this app with a friend, they create their own login and only see their own spending, never yours."
                         else
-                            "Supabase Row Level Security (RLS) isolates each user's transactions by account. Users who sign up with their own email cannot see your data.",
+                            "Yes — each person creates their own account and only sees their own expenses. Nobody else can view your spending.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )
@@ -1779,37 +1742,37 @@ private fun SetupTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Automatic Capture Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text("Step 1: Turn On Auto-Tracking", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Text(
-                        "Captures GPay, PhonePe, Paytm, BHIM, Amazon Pay, CRED, WhatsApp Pay, Jupiter, Fi, Slice, Navi & Bank SMS alerts automatically on-device.",
+                        "Reads payment alerts on your phone from GPay, PhonePe, Paytm, Amazon Pay, CRED & banks — nothing leaves your phone unless you sign in.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Notification Access", fontWeight = FontWeight.Bold)
-                            Text(if (notifEnabled) "Enabled" else "Required for UPI apps", style = MaterialTheme.typography.bodySmall, color = if (notifEnabled) MintDark else AmberReview)
+                            Text("Read Payment Alerts", fontWeight = FontWeight.Bold)
+                            Text(if (notifEnabled) "On (working)" else "Turn on for GPay, PhonePe & Paytm", style = MaterialTheme.typography.bodySmall, color = if (notifEnabled) MintDark else AmberReview)
                         }
                         Button(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-                            Text(if (notifEnabled) "Manage" else "Enable")
+                            Text(if (notifEnabled) "Change" else "Turn On")
                         }
                     }
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Bank SMS Capture", fontWeight = FontWeight.Bold)
-                            Text(if (smsGranted) "Enabled (auto-deduplicated)" else "Recommended fallback", style = MaterialTheme.typography.bodySmall, color = if (smsGranted) MintDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            Text("Read Bank SMS Texts", fontWeight = FontWeight.Bold)
+                            Text(if (smsGranted) "On (for Credit & Debit cards)" else "Recommended for card alerts", style = MaterialTheme.typography.bodySmall, color = if (smsGranted) MintDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                         }
                         OutlinedButton(onClick = onRequestSms) {
-                            Text(if (smsGranted) "Granted" else "Grant")
+                            Text(if (smsGranted) "On" else "Allow")
                         }
                     }
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Background Battery", fontWeight = FontWeight.Bold)
+                            Text("Keep Running in Background", fontWeight = FontWeight.Bold)
                             Text(
-                                if (batteryUnrestricted) "Unrestricted (recommended)" else "May sleep on Xiaomi/Samsung/OnePlus",
+                                if (batteryUnrestricted) "Ready (won't be paused)" else "Stops phone battery saver from pausing tracking",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (batteryUnrestricted) MintDark else AmberReview
                             )
@@ -1821,7 +1784,7 @@ private fun SetupTab(
                                 openAppInfo(context)
                             }
                         }) {
-                            Text(if (batteryUnrestricted) "Manage" else "Fix")
+                            Text(if (batteryUnrestricted) "Change" else "Fix")
                         }
                     }
                     if (!notifEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1830,9 +1793,9 @@ private fun SetupTab(
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Android 13+ Sideloaded APK Tip", fontWeight = FontWeight.Bold, color = Color(0xFF92400E), style = MaterialTheme.typography.labelLarge)
+                                Text("If Android Blocks This Switch", fontWeight = FontWeight.Bold, color = Color(0xFF92400E), style = MaterialTheme.typography.labelLarge)
                                 Text(
-                                    "If Notification Access says \"Restricted setting\", tap Open App Info below -> tap the 3-dot menu (top right) -> Allow restricted settings -> then enable Notification Access.",
+                                    "Tap Open App Info below → tap the 3-dot menu (top right) → tap Allow restricted settings → come back and turn on Read Payment Alerts.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFF78350F)
                                 )
@@ -1858,8 +1821,8 @@ private fun SetupTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Developer Diagnostics (${captureLogs.size} alerts)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
-                            Text("Optional parser simulator & raw alert logs", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                            Text("Advanced Tools & Logs (${captureLogs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            Text("Test sample SMS text or inspect recent alerts", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                         }
                         Text(if (showDiagnostics) "Hide" else "Show", color = MintPrimary, fontWeight = FontWeight.Bold)
                     }
@@ -1961,10 +1924,10 @@ private fun SetupTab(
                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Learned Merchant Rules (${learnedRules.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                    Text("Remembered Shops (${learnedRules.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     if (learnedRules.isEmpty()) {
                         Text(
-                            "No custom rules yet. Tap any expense to assign a category and remember it automatically.",
+                            "No saved shops yet. Tap any expense to pick a category and we'll remember it automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
@@ -1996,14 +1959,14 @@ private fun SetupTab(
             ) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Cloud Sync (Supabase)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                        Text("Step 2: Online Sync & Website", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                         if (supabaseConfigured && !editingConfig) {
-                            TextButton(onClick = { editingConfig = true }) { Text("Edit URL/Key") }
+                            TextButton(onClick = { editingConfig = true }) { Text("Server Key") }
                         }
                     }
                     if (!supabaseConfigured || editingConfig) {
                         Text(
-                            "Paste your Supabase Project URL and Anon Key (same values used in Vercel) to sync with your web dashboard.",
+                            "Advanced: paste your cloud project address and key if you want to connect your own server.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                         )
@@ -2117,6 +2080,7 @@ private fun SetupTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditExpenseDialog(
     expense: ExpenseRecord,
@@ -2129,29 +2093,106 @@ private fun EditExpenseDialog(
     var note by remember { mutableStateOf(expense.note) }
     var saveRule by remember { mutableStateOf(true) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Categorize ${formatInr(expense.amount)}", fontWeight = FontWeight.Bold) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 20.dp)
+                .heightIn(max = 760.dp)
+        ) {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedTextField(
-                    value = merchant,
-                    onValueChange = { merchant = it },
-                    label = { Text("Merchant / Paid to") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Category", style = MaterialTheme.typography.labelLarge)
-                CategoryChipGrid(selected = category, onSelect = { category = it })
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("Note") },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Edit Expense", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "${expense.paymentMethod.ifBlank { "Payment" }} · ${expense.appName.ifBlank { expense.source }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Text("✕", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "AMOUNT SPENT",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        )
+                        Text(
+                            "- ${formatInr(expense.amount)}",
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CoralExpense
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Category *", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(category, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MintPrimary)
+                    }
+                    CategoryTileGrid(selected = category, onSelect = { category = it })
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Paid to *", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = merchant,
+                        onValueChange = { merchant = it },
+                        placeholder = { Text("Shop or person") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Note (optional)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        placeholder = { Text("Add any short note") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 val ruleLabel = expense.upiId.ifBlank { merchant.trim() }
                 if (ruleLabel.isNotBlank() && category != "Other") {
                     Row(
@@ -2160,42 +2201,63 @@ private fun EditExpenseDialog(
                     ) {
                         Checkbox(checked = saveRule, onCheckedChange = { saveRule = it })
                         Text(
-                            "Always categorize \"$ruleLabel\" as $category",
+                            "Remember \"$ruleLabel\" as $category next time",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
+
                 if (expense.rawText.isNotBlank()) {
                     Text(
-                        "Captured alert: ${expense.rawText}",
+                        "Alert message: ${expense.rawText}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     )
                 }
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onSave(merchant, category, note, saveRule) }) { Text("Save") }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onDelete) { Text("Delete", color = CoralExpense) }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDelete,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(50.dp)
+                    ) {
+                        Text("Trash", color = CoralExpense, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = { onSave(merchant, category, note, saveRule) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MintPrimary, contentColor = Color.White),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) {
+                        Text("Save Changes", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                    }
+                }
             }
         }
-    )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddExpenseDialog(
+    recentMerchants: List<String>,
     onDismiss: () -> Unit,
-    onSave: (amount: Double, merchant: String, category: String, note: String) -> Unit
+    onSave: (amount: Double, merchant: String, category: String, note: String, method: String) -> Unit
 ) {
     var amount by remember { mutableStateOf("") }
     var merchant by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Other") }
+    var category by remember { mutableStateOf("Food & Groceries") }
     var note by remember { mutableStateOf("") }
+    var method by remember { mutableStateOf("Cash") }
     var errorMsg by remember { mutableStateOf("") }
+
+    val quickShops = remember(recentMerchants) {
+        if (recentMerchants.isNotEmpty()) recentMerchants
+        else listOf("Tea / Snacks", "Groceries", "Auto / Cab", "Lunch", "Medical Store")
+    }
 
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -2213,124 +2275,288 @@ private fun AddExpenseDialog(
         }
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Cash / Manual Expense", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Say: spent 500 on mutton")
-                        }
-                        try {
-                            voiceLauncher.launch(intent)
-                        } catch (_: Exception) {
-                            errorMsg = "Speech recognition not available on this device"
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Speak expense (e.g. spent 500 on mutton)")
-                }
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = { amount = it },
-                    label = { Text("Amount (₹)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = merchant,
-                    onValueChange = {
-                        merchant = it
-                        val suggested = CategoryClassifier.suggestForManualInput(it)
-                        if (suggested != "Other") category = suggested
-                    },
-                    label = { Text("Where did you spend?") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Category", style = MaterialTheme.typography.labelLarge)
-                CategoryChipGrid(selected = category, onSelect = { category = it })
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("Note (optional)") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (errorMsg.isNotBlank()) {
-                    Text(errorMsg, color = CoralExpense, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val amt = amount.toDoubleOrNull()
-                if (amt == null || amt <= 0.0) {
-                    errorMsg = "Enter a valid amount"
-                } else {
-                    onSave(amt, merchant.ifBlank { "Cash expense" }, category, note)
-                }
-            }) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CategoryChipGrid(selected: String, onSelect: (String) -> Unit) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        CategoryClassifier.CATEGORIES.forEach { cat ->
-            val color = categoryColor(cat)
-            val isSelected = selected == cat
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (isSelected) color else color.copy(alpha = 0.13f),
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 18.dp)
+                .heightIn(max = 780.dp)
+        ) {
+            Column(
                 modifier = Modifier
-                    .border(
-                        width = if (isSelected) 0.dp else 1.dp,
-                        color = if (isSelected) Color.Transparent else color.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    .clickable { onSelect(cat) }
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(if (isSelected) Color.White.copy(alpha = 0.24f) else color.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(categoryGlyph(cat), fontSize = 13.sp)
+                    Column(Modifier.weight(1f)) {
+                        Text("New Expense", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "Just 4 steps: Amount, Category, Paid to, and Note.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
                     }
-                    Text(
-                        cat,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isSelected) Color.White else color
+                    IconButton(onClick = onDismiss) {
+                        Text("✕", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                // Context pills matching reference screenshot
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("Cash" to "💵 Cash", "UPI" to "📲 UPI", "Credit Card" to "💳 Card").forEach { (value, label) ->
+                        FilterChip(
+                            selected = method == value,
+                            onClick = { method = value },
+                            label = { Text(label, fontWeight = FontWeight.SemiBold) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("📅 Today") }
                     )
+                    AssistChip(
+                        onClick = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Say: spent 250 on lunch")
+                            }
+                            try {
+                                voiceLauncher.launch(intent)
+                            } catch (_: Exception) {
+                                errorMsg = "Voice input isn't available on this phone"
+                            }
+                        },
+                        label = { Text("🎤 Speak", fontWeight = FontWeight.SemiBold, color = MintDark) }
+                    )
+                }
+
+                // Step 1: Big Hero Amount Card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f), RoundedCornerShape(18.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "1. AMOUNT SPENT (INR)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "- ₹ ",
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = CoralExpense
+                            )
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (amount.isEmpty()) {
+                                    Text(
+                                        "0",
+                                        fontSize = 34.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = amount,
+                                    onValueChange = { input ->
+                                        val clean = input.filter { it.isDigit() || it == '.' }
+                                        if (clean.count { it == '.' } <= 1) amount = clean
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(MintPrimary),
+                                    textStyle = TextStyle(
+                                        fontSize = 34.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier.widthIn(min = 60.dp, max = 200.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: 4-Column Category Tile Grid
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("2. Category *", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            category,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MintPrimary
+                        )
+                    }
+                    CategoryTileGrid(selected = category, onSelect = { category = it })
+                }
+
+                // Step 3: Paid to + Quick Pick Pills
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("3. Paid to *", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = merchant,
+                        onValueChange = {
+                            merchant = it
+                            val suggested = CategoryClassifier.suggestForManualInput(it)
+                            if (suggested != "Other") category = suggested
+                        },
+                        placeholder = { Text("Shop or person (e.g. Swiggy, Tea stall)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        quickShops.forEach { shop ->
+                            AssistChip(
+                                onClick = {
+                                    merchant = shop
+                                    val suggested = CategoryClassifier.suggestForManualInput(shop)
+                                    if (suggested != "Other") category = suggested
+                                },
+                                label = { Text(shop, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                        }
+                    }
+                }
+
+                // Step 4: Note
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("4. Note (optional)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        placeholder = { Text("e.g. Lunch with friends, milk 2L") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (errorMsg.isNotBlank()) {
+                    Text(errorMsg, color = CoralExpense, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                }
+
+                Button(
+                    onClick = {
+                        val amt = amount.toDoubleOrNull()
+                        if (amt == null || amt <= 0.0) {
+                            errorMsg = "Please enter an amount greater than 0"
+                        } else {
+                            onSave(amt, merchant.trim().ifBlank { "$method expense" }, category, note.trim(), method)
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MintPrimary, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) {
+                    Text("Save Expense", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CategoryTileGrid(selected: String, onSelect: (String) -> Unit) {
+    val rows = remember { CategoryClassifier.CATEGORIES.chunked(4) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        rows.forEach { rowCats ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                rowCats.forEach { cat ->
+                    val color = categoryColor(cat)
+                    val isSelected = selected == cat
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) MintPrimary.copy(alpha = 0.09f) else MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(86.dp)
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) MintPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onSelect(cat) }
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(color.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(categoryGlyph(cat), fontSize = 17.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                categoryTileLabel(cat),
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MintDark else MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                repeat(4 - rowCats.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+private fun categoryTileLabel(category: String): String = when (category) {
+    "Food & Groceries" -> "Food &\nGroceries"
+    else -> category
 }
 
 private data class CategorySummary(val category: String, val total: Double, val count: Int)

@@ -828,6 +828,186 @@ body {
   color: var(--surface);
 }
 
+/* 4-Column Square Category Tile Grid & 4-Step Expense Modal */
+.catTileGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.catTileGridTimeline {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.catTileCard {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  border-radius: 14px;
+  padding: 10px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.catTileCard:hover {
+  transform: translateY(-1px);
+  border-color: rgba(18, 196, 139, 0.55);
+}
+
+.catTileCard.active {
+  border: 2px solid var(--mint);
+  background: rgba(18, 196, 139, 0.08);
+}
+
+.catTileIcon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.catTileLabel {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  word-break: break-word;
+}
+
+.catTileCard.active .catTileLabel {
+  font-weight: 700;
+  color: var(--mint-dark);
+}
+
+.contextChipsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.contextChipBtn {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.contextChipBtn.active {
+  background: var(--mint-soft);
+  color: var(--mint-dark);
+  border-color: var(--mint);
+}
+
+.amountHeroCard {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  border-radius: 18px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.amountHeroCaption {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.amountHeroInputWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.amountHeroPrefix {
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--coral);
+}
+
+.amountHeroInput {
+  width: 150px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 34px;
+  font-weight: 800;
+  outline: none;
+  text-align: left;
+}
+
+.amountHeroInput::placeholder {
+  color: var(--muted);
+  opacity: 0.35;
+}
+
+.stepLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.stepSelectedMint {
+  color: var(--mint-dark);
+  font-weight: 700;
+}
+
+.quickShopChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.quickShopChip {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.quickShopChip:hover {
+  border-color: var(--mint);
+  background: var(--mint-soft);
+}
+
+.fullSaveBtn {
+  width: 100%;
+  padding: 13px 18px;
+  font-size: 15px;
+  font-weight: 800;
+  border-radius: 14px;
+}
+
 .toastActions,
 .headerBtns {
   display: flex;
@@ -1068,10 +1248,12 @@ body {
 }
 
 .modalCard {
-  width: min(460px, 100%);
+  width: min(510px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 22px;
+  border-radius: 24px;
   padding: 24px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
 }
@@ -1197,5 +1379,10 @@ body {
   .txControls {
     width: 100%;
     justify-content: space-between;
+  }
+  .catTileGridTimeline,
+  .catTileGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
   }
 }
