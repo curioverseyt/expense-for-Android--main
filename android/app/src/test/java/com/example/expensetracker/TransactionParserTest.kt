@@ -1,0 +1,109 @@
+package com.example.expensetracker
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TransactionParserTest {
+
+    @Test
+    fun parsesAxisBank5DigitUpiAmountAndSlashMerchant() {
+        val sms = "INR 11000.00 debited A/c no. XX3997 12-12-26, 13:10:02 UPI/P2A/765150003466/MOHAMMED SHAMSHUDDI Not you? SMS BLOCKUPI Cust ID to 919951860002 Axis Bank"
+        val res = TransactionParser.parse(text = sms, sender = "AD-AXISBK-S")
+        assertNotNull(res)
+        assertEquals(11000.0, res!!.amount, 0.01)
+        assertEquals("MOHAMMED SHAMSHUDDI", res.merchant)
+        assertEquals("765150003466", res.utr)
+        assertEquals("UPI", res.paymentMethod)
+        assertEquals("Axis Bank", res.appName)
+    }
+
+    @Test
+    fun parsesAxisBank10743Without3DigitTruncation() {
+        val sms = "AD-AXISBK-S INR 10743.00 debited A/c no. XX3997 12-12-26, 12:40:00 UPI/P2A/765150001122/RAMESH KUMAR Not you? SMS BLOCKUPI Cust ID to 919951860002 Axis Bank"
+        val res = TransactionParser.parse(text = sms, packageName = "com.google.android.apps.messaging")
+        assertNotNull(res)
+        assertEquals(10743.0, res!!.amount, 0.01)
+        assertEquals("RAMESH KUMAR", res.merchant)
+        assertFalse(res.merchant.contains("919951860002"))
+    }
+
+    @Test
+    fun parsesFederalBank10980Without3DigitTruncation() {
+        val sms = "Debited Rs 10980.00 from a/c X9834 on 12Dec26 13:06 via UPI to MOHAMMED SH. Ref 763926933466.Bal Rs 0.13. Not you?Call 18004251199 -Federal Bank"
+        val res = TransactionParser.parse(text = sms, sender = "AD-FEDBNK-S")
+        assertNotNull(res)
+        assertEquals(10980.0, res!!.amount, 0.01)
+        assertEquals("MOHAMMED SH", res.merchant)
+        assertEquals("763926933466", res.utr)
+        assertEquals("Federal Bank", res.appName)
+    }
+
+    @Test
+    fun ignoresCredPostpaidBillDueReminderNotification() {
+        val notif = "mobile postpaid bill generated tap to pay ₹824.82 towards Airtel Postpaid for uninterrupted service. ignore if you've already paid."
+        assertFalse(TransactionParser.looksLikeExpenseAlert(notif))
+        val attempt = TransactionParser.parseDetailed(
+            title = "CRED",
+            text = notif,
+            packageName = "com.dreamplug.androidapp"
+        )
+        assertNull(attempt.expense)
+        assertTrue(attempt.ignoreReason.contains("Bill due"))
+    }
+
+    @Test
+    fun parsesJupiterGpayPhonepeKiwiNaviWithTrailingRewards() {
+        val jupiter = TransactionParser.parse(
+            title = "Jupiter",
+            text = "You spent ₹250 at Blinkit · Earned 5 Jewels",
+            packageName = "money.jupiter"
+        )
+        assertNotNull(jupiter)
+        assertEquals(250.0, jupiter!!.amount, 0.01)
+        assertEquals("Jupiter", jupiter.appName)
+
+        val gpay = TransactionParser.parse(
+            title = "Payment successful",
+            text = "₹180 paid to Chai Point · Win up to ₹50 cashback scratch card",
+            packageName = "com.google.android.apps.nbu.paisa.user"
+        )
+        assertNotNull(gpay)
+        assertEquals(180.0, gpay!!.amount, 0.01)
+        assertEquals("Chai Point", gpay.merchant)
+        assertEquals("Google Pay", gpay.appName)
+
+        val phonepe = TransactionParser.parse(
+            title = "PhonePe",
+            text = "Payment of ₹420 to Metro Card successful",
+            packageName = "com.phonepe.app"
+        )
+        assertNotNull(phonepe)
+        assertEquals(420.0, phonepe!!.amount, 0.01)
+        assertEquals("Metro Card", phonepe.merchant)
+        assertEquals("PhonePe", phonepe.appName)
+
+        val kiwi = TransactionParser.parse(
+            title = "Kiwi",
+            text = "Paid ₹650 to Zomato via Kiwi · Earned 20 KCoins",
+            packageName = "in.gokiwi.kiwitpap"
+        )
+        assertNotNull(kiwi)
+        assertEquals(650.0, kiwi!!.amount, 0.01)
+        assertEquals("Zomato", kiwi.merchant)
+        assertEquals("Kiwi", kiwi.appName)
+
+        val navi = TransactionParser.parse(
+            title = "Navi",
+            text = "₹95 paid to Tea Stall via Navi UPI · Earn Navi Coins",
+            packageName = "com.naviapp"
+        )
+        assertNotNull(navi)
+        assertEquals(95.0, navi!!.amount, 0.01)
+        assertEquals("Tea Stall", navi.merchant)
+        assertEquals("Navi", navi.appName)
+    }
+}

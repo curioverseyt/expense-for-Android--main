@@ -1831,10 +1831,13 @@ private fun SetupTab(
                         Text("Simulate Payment Notification / SMS", fontWeight = FontWeight.Bold)
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
-                                "GPay ₹250" to "Paid ₹250 to Swiggy via Google Pay",
-                                "Yes Bank CC" to "INR 386.40 spent on YES BANK Credit Card ending 4521 at Zomato",
-                                "ICICI DC" to "Rs 500.00 debited from ICICI Debit Card XX8899 at Shell",
-                                "Unknown UPI" to "Paid ₹320 to ramesh@okaxis via Paytm"
+                                "Axis ₹11k" to "INR 11000.00 debited A/c no. XX3997 12-12-26 UPI/P2A/765150003466/MOHAMMED SHAMSHUDDI Not you? SMS BLOCKUPI Cust ID to 919951860002 Axis Bank",
+                                "CRED Due" to "mobile postpaid bill generated tap to pay ₹824.82 towards Airtel Postpaid. ignore if you've already paid.",
+                                "Jupiter" to "You spent ₹250 at Blinkit via Jupiter · Earned 5 Jewels",
+                                "Kiwi" to "Paid ₹650 to Zomato via Kiwi · Earned 20 KCoins",
+                                "Navi" to "₹95 paid to Tea Stall via Navi UPI · Earn Navi Coins",
+                                "PhonePe" to "Payment of ₹420 to Metro Card via PhonePe successful",
+                                "Yes Bank CC" to "INR 386.40 spent on YES BANK Credit Card ending 4521 at Zomato"
                             ).forEach { (label, sample) ->
                                 AssistChip(onClick = { testText = sample }, label = { Text(label) })
                             }
@@ -1852,7 +1855,7 @@ private fun SetupTab(
                                     context = context,
                                     text = testText,
                                     source = "notification",
-                                    packageName = "com.google.android.apps.nbu.paisa.user"
+                                    packageName = ""
                                 )
                                 testResult = when (outcome) {
                                     is CaptureOutcome.Saved ->

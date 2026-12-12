@@ -22,6 +22,7 @@ object TransactionParser {
 
     val SUPPORTED_PAYMENT_PACKAGES: Map<String, String> = mapOf(
         "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+        "com.google.android.apps.nbu.paisa.merchant" to "Google Pay",
         "com.phonepe.app" to "PhonePe",
         "com.phonepe.app.business" to "PhonePe Business",
         "net.one97.paytm" to "Paytm",
@@ -33,14 +34,22 @@ object TransactionParser {
         "com.whatsapp.w4b" to "WhatsApp Pay",
         "com.fampay.in" to "FamPay",
         "money.jupiter" to "Jupiter",
+        "in.gokiwi.kiwitpap" to "Kiwi",
+        "in.gokiwi.app" to "Kiwi",
+        "com.gokiwi.kiwi" to "Kiwi",
         "com.epifi.paisa" to "Fi",
         "indwin.c3.shareapp" to "Slice",
         "com.naviapp" to "Navi",
         "money.super.payments" to "Super.money",
+        "com.popclub.app" to "POP UPI",
+        "club.pop.app" to "POP UPI",
+        "com.tatadigital.tcp" to "Tata Neu",
         "com.mobikwik_new" to "MobiKwik",
         "com.freecharge.android" to "Freecharge",
         "com.myairtelapp" to "Airtel Thanks",
         "com.samsung.android.spay" to "Samsung Pay",
+        "com.hdfc.payzapp" to "PayZapp",
+        "com.enstage.wibmo.hdfc" to "PayZapp",
         "com.snapwork.hdfc" to "HDFC Bank",
         "com.csam.icici.bank.imobile" to "ICICI iMobile",
         "com.sbi.lotusintouch" to "SBI YONO",
@@ -48,6 +57,13 @@ object TransactionParser {
         "com.axis.mobile" to "Axis Mobile",
         "com.msf.kbank.mobile" to "Kotak Bank",
         "com.kotak811mobilebankingapp.instabanking" to "Kotak811"
+    )
+
+    val KNOWN_UPI_APP_NAMES: Set<String> = setOf(
+        "Google Pay", "PhonePe", "PhonePe Business", "Paytm", "Paytm Business",
+        "BHIM", "Amazon Pay", "CRED", "WhatsApp Pay", "FamPay", "Jupiter",
+        "Kiwi", "Fi", "Slice", "Navi", "Super.money", "POP UPI", "Tata Neu",
+        "MobiKwik", "Freecharge", "Airtel Thanks", "Samsung Pay", "PayZapp"
     )
 
     val EMAIL_CLIENT_PACKAGES: Set<String> = setOf(
@@ -59,33 +75,42 @@ object TransactionParser {
     private val HARD_IGNORE_PATTERNS = listOf(
         "OTP / PIN" to Regex("(?i)\\b(otp|one time password|verification code|cvv|mpin|upi pin)\\b"),
         "Payment request" to Regex("(?i)\\b(has requested|is requesting|requesting|collect request|requested\\s+(?:₹|rs\\.?|inr)|approve request|payment request)\\b"),
-        "Failed/Cancelled" to Regex("(?i)\\b(failed|declined|unsuccessful|cancelled|canceled|not completed|expired|timed out|reversed)\\b"),
-        "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|due on|bill reminder|unsubscribe|statement is generated)\\b")
+        "Failed/Cancelled" to Regex("(?i)\\b(failed|declined|unsuccessful|cancelled|canceled|not completed|expired|timed out|reversed|insufficient balance|could not be processed)\\b"),
+        "Bill due / reminder" to Regex(
+            "(?i)\\b(?:bill\\s+(?:is\\s+)?generated|bill\\s+(?:is\\s+)?due|(?:payment|amount|total|min(?:imum)?|card|emi|recharge|postpaid|electricity|broadband)\\s+(?:bill\\s+)?(?:is\\s+)?due|due\\s+(?:on|by|date|today|tomorrow|soon|in\\s+\\d+)|overdue|past\\s+due|upcoming\\s+(?:bill|payment|autopay)|bill\\s+reminder|payment\\s+reminder|tap\\s+to\\s+pay|click\\s+to\\s+pay|pay\\s+(?:now|bill|before|by|today)|for\\s+uninterrupted\\s+service|avoid\\s+late\\s+fee|ignore\\s+if\\s+(?:you(?:'ve|\\s+have)?\\s+)?already\\s+paid|statement\\s+(?:is\\s+)?generated|e-?statement|will\\s+be\\s+(?:auto[- ]?)?debited|to\\s+be\\s+debited|autopay\\s+scheduled|auto[- ]?debit\\s+scheduled)\\b"
+        ),
+        "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|unsubscribe)\\b")
     )
 
     private val INCOMING_OR_REWARD_PATTERNS = listOf(
-        "Incoming credit" to Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|money received|cashback received|your cashback of|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|credited to your|your (?:a/c|acct|account|wallet).*?credited)\\b"),
-        "Reward/Scratch card" to Regex("(?i)\\b(win up ?to|cashback up ?to|scratch card|reward unlocked|you won a reward|earned as part of)\\b")
+        "Incoming credit" to Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|received\\s+from|money received|cashback received|cashback credited|your cashback of|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|credited to your|your (?:a/c|acct|account|wallet).*?credited|added to (?:your\\s+)?(?:wallet|apay\\s+balance|amazon\\s+pay\\s+balance)|loaded\\s+(?:into|to|in)\\s+your\\s+wallet)\\b"),
+        "Reward/Scratch card" to Regex("(?i)\\b(win up ?to|cashback up ?to|scratch card|reward unlocked|you won a reward|earned as part of|earned\\s+\\d+\\s+(?:jewels|kiwis|kcoins|coins))\\b")
     )
 
     private val STRONG_OUTGOING_DEBIT = Regex(
-        "(?i)\\b(has been debited|is debited|balance is debited|debited\\s+(?:for|by|with|via|from)|you paid|you sent|amt sent|spent on|paid\\s+(?:₹|rs\\.?|inr))\\b"
+        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|spent|sent|transferred)\\b"
     )
 
     private val EXPENSE_KEYWORDS = Regex(
-        "(?i)\\b(debited|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|amt sent|money sent|you paid|you sent)\\b"
+        "(?i)\\b(debited|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|amt sent|money sent|you paid|you sent|you spent|money transfer of)\\b"
+    )
+
+    private val PAYMENT_APP_SUCCESS_FALLBACK = Regex(
+        "(?i)\\b(?:transaction|payment|transfer|upi\\s+payment)\\s+(?:of\\s+(?:₹|rs\\.?|inr)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+)?(?:to|at|towards|for)?[^\\n]{0,40}\\bsuccessful\\b"
     )
 
     private val AMOUNT_REGEX_LIST = listOf(
-        Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with)?|paid|payment of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)?\\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)")
+        Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)?\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])")
     )
 
     private val UPI_ID_REGEX = Regex(
-        "(?i)\\b([a-z0-9._-]{2,}@(?:ok[a-z]+|ybl|ibl|axl|paytm|pt[a-z]+|icici|hdfcbank|sbi|axisbank|kotak|apl|rapl|jupiteraxis|fampay|slice|naviaxis|upi|barodampay|cnrb|indus|federal|aubank|yesbank|hsbc|wa[a-z]+|freecharge|ikwik|airtel|jio|postbank|idfcbank|citi|dbs))\\b"
+        "(?i)\\b([a-z0-9._-]{2,}@(?:ok[a-z]+|ybl|ibl|axl|paytm|pt[a-z]+|icici|hdfcbank|sbi|axisbank|kotak|apl|rapl|yapl|goaxb|kiwiyesbank|kiwi|jupiteraxis|fampay|slice|naviaxis|superyes|supermoney|yescred|cred|yespop|tapicici|fkaxis|upi|barodampay|cnrb|indus|federal|aubank|yesbank|hsbc|wa[a-z]+|freecharge|ikwik|airtel|jio|postbank|idfcbank|citi|dbs))\\b"
     )
 
     private val VPA_EXPLICIT_REGEX = Regex("(?i)\\bvpa\\s+([a-z0-9._-]{2,}@[a-z0-9]+)\\b")
+
+    private val NPCI_SLASH_UTR_REGEX = Regex("(?i)\\b(?:UPI|IMPS|NEFT)/(?:P2A|P2M|P2P|P2V|CR|DR)/([0-9]{12})(?:/|\\b)")
 
     private val UTR_REGEX = Regex(
         "(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:erence)?\\s*(?:no\\.?|number)?(?:\\s+is)?|rrn|txn\\s*id)[:.\\s/-]*([0-9]{12})\\b"
@@ -93,8 +118,10 @@ object TransactionParser {
 
     private val GENERIC_APP_TITLES = setOf(
         "google pay", "gpay", "phonepe", "paytm", "bhim", "amazon pay", "cred",
-        "whatsapp", "fampay", "jupiter", "fi", "slice", "navi", "super.money",
-        "mobikwik", "freecharge", "payment successful", "transaction alert", "upi payment",
+        "whatsapp", "fampay", "jupiter", "jupiter money", "kiwi", "gokiwi", "fi",
+        "slice", "navi", "super.money", "pop upi", "tata neu", "payzapp",
+        "mobikwik", "freecharge", "payment successful", "transaction alert",
+        "transaction successful", "upi payment", "money debited", "payment alert",
         "messages", "google messages", "messaging", "gmail", "outlook"
     )
 
@@ -150,7 +177,10 @@ object TransactionParser {
             }
         }
 
-        if (!EXPENSE_KEYWORDS.containsMatchIn(combined)) {
+        val isKnownPaymentApp = isSupportedPaymentPackage(packageName)
+        if (!EXPENSE_KEYWORDS.containsMatchIn(combined) &&
+            !(isKnownPaymentApp && PAYMENT_APP_SUCCESS_FALLBACK.containsMatchIn(combined))
+        ) {
             return ParseAttemptResult(ignoreReason = "Ignored (no debit keyword)")
         }
 
@@ -198,7 +228,8 @@ object TransactionParser {
     }
 
     private fun extractUtr(text: String): String {
-        return UTR_REGEX.find(text)?.groupValues?.get(1).orEmpty()
+        return NPCI_SLASH_UTR_REGEX.find(text)?.groupValues?.get(1)
+            ?: UTR_REGEX.find(text)?.groupValues?.get(1).orEmpty()
     }
 
     private fun extractAmount(text: String): Double? {
@@ -237,7 +268,7 @@ object TransactionParser {
             "hdfc" in lower -> "HDFC Bank"
             "icici" in lower -> "ICICI Bank"
             "sbi card" in lower || "sbicard" in lower -> "SBI Card"
-            Regex("\\bsbi\\b").containsMatchIn(lower) || "state bank" in lower -> "SBI"
+            Regex("\\bsbi\\b").containsMatchIn(lower) || "state bank" in lower || "sbiupi" in lower || "sbiinb" in lower || "sbibnk" in lower -> "SBI"
             "axis" in lower -> "Axis Bank"
             "kotak" in lower -> "Kotak Bank"
             "idfc" in lower -> "IDFC First"
@@ -269,25 +300,33 @@ object TransactionParser {
             "phonepe" in lower -> return "PhonePe"
             "paytm" in lower -> return "Paytm"
             "whatsapp" in lower -> return "WhatsApp Pay"
+            "kiwi" in lower || "gokiwi" in lower -> return "Kiwi"
+            "jupiter" in lower -> return "Jupiter"
+            "super.money" in lower || "supermoney" in lower -> return "Super.money"
+            "pop upi" in lower -> return "POP UPI"
+            "tata neu" in lower -> return "Tata Neu"
             "cred" in lower -> return "CRED"
             "bhim" in lower -> return "BHIM"
-            "super.money" in lower -> return "Super.money"
-            "jupiter" in lower -> return "Jupiter"
             "fampay" in lower -> return "FamPay"
             "slice" in lower -> return "Slice"
             "navi" in lower -> return "Navi"
             "mobikwik" in lower -> return "MobiKwik"
             "freecharge" in lower -> return "Freecharge"
+            "payzapp" in lower -> return "PayZapp"
         }
         val handle = upiId.substringAfter('@', "").lowercase(Locale.ROOT)
         return when {
             handle.startsWith("ok") -> "Google Pay"
             handle in setOf("ybl", "ibl", "axl") -> "PhonePe"
             handle == "paytm" || handle.startsWith("pt") -> "Paytm"
-            handle in setOf("apl", "rapl") -> "Amazon Pay"
+            handle in setOf("apl", "rapl", "yapl") -> "Amazon Pay"
             handle.startsWith("wa") -> "WhatsApp Pay"
-            handle == "cred" -> "CRED"
+            handle in setOf("goaxb", "kiwiyesbank", "kiwi") -> "Kiwi"
             handle == "jupiteraxis" -> "Jupiter"
+            handle in setOf("superyes", "supermoney", "fkaxis") -> "Super.money"
+            handle in setOf("cred", "yescred") -> "CRED"
+            handle == "yespop" -> "POP UPI"
+            handle == "tapicici" -> "Tata Neu"
             handle == "fampay" -> "FamPay"
             handle == "naviaxis" -> "Navi"
             handle == "upi" -> "BHIM"
@@ -332,25 +371,49 @@ object TransactionParser {
             isDebitCard -> "Debit Card"
             isGenericCard -> "Card"
             isUpiLite -> "UPI Lite"
-            upiId.isNotBlank() || "upi" in lower || "apay wallet" in lower || appHint in setOf(
-                "Google Pay", "PhonePe", "Paytm", "BHIM", "Amazon Pay", "CRED",
-                "WhatsApp Pay", "FamPay", "Jupiter", "Fi", "Slice", "Navi", "Super.money"
-            ) -> "UPI"
+            upiId.isNotBlank() ||
+                "upi" in lower ||
+                "apay wallet" in lower ||
+                "phonepe wallet" in lower ||
+                "paytm wallet" in lower ||
+                "jupiter wallet" in lower ||
+                "jupiter pot" in lower ||
+                "kiwi" in lower ||
+                "navi" in lower ||
+                "gpay" in lower ||
+                "google pay" in lower ||
+                appHint in KNOWN_UPI_APP_NAMES -> "UPI"
             "netbanking" in lower || "net banking" in lower || "imps" in lower || "neft" in lower || "rtgs" in lower -> "Net Banking"
             else -> "Bank"
         }
     }
 
     private fun extractMerchant(title: String, combined: String, upiId: String, appName: String): String {
+        // Strip bank security/helpline footers ("Not you? SMS BLOCKUPI ... to 919951860002 Axis Bank") and balance tails
+        val textForMerchant = combined
+            .replace(
+                Regex("(?i)\\b(?:not\\s+you\\??|if\\s+not\\s+you\\??|sms\\s+block[a-z]*|to\\s+block|call\\s+1800\\d*|toll\\s*free|avl\\s*bal(?:ance)?|bal(?:ance)?\\s*(?:is|:)?\\s*(?:₹|inr|rs\\.?)).*$"),
+                ""
+            )
+            .trim()
+            .ifBlank { combined }
+
         val merchantRegexes = listOf(
-            Regex("(?i)(?:paid|sent|transferred|trf|spent)\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|towards)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful)|[.;,\\n]|$)"),
-            Regex("(?i)(?:trf\\s+to|transfer\\s+to|info:\\s*(?:upi/)?|merchant[:\\s]+|paid\\s+at|spent\\s+at|towards|to\\s+vpa)\\s*([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|refno|upi|txn|credited|avl|bal|using|a/c|acct|dated)|[.;,\\n]|$)"),
+            // Axis/HDFC/ICICI/SBI NPCI slash formats: UPI/P2A/765150003466/MOHAMMED SHAMSHUDDI
+            Regex("(?i)\\b(?:UPI|IMPS|NEFT)/(?:P2A|P2M|P2P|P2V|CR|DR)/[0-9]{6,20}/([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,45}?)(?=[/;\\n]|$)"),
+            Regex("(?i)\\bInfo[:\\s]+(?:UPI/)?(?:[0-9]{6,20}/)?([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,45}?)(?=[/;\\n]|$)"),
+            Regex("(?i)\\bUPI[-/]([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40})[-/](?:[a-z0-9._-]+@[a-z0-9]+|[0-9]{9,15})"),
+            // Verb-before-amount: "Paid ₹250 to Swiggy via Google Pay"
+            Regex("(?i)(?:paid|sent|transferred|trf|spent|payment\\s+of)\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|towards)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful|successful|earn|win)|\\s*[.;,!\\n|·•]|$)"),
+            // Amount-before-verb: "₹250 paid to Swiggy via PhonePe"
+            Regex("(?i)(?:₹|rs\\.?|inr)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|spent|sent|transferred)\\s+(?:to|at|towards|for)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful|successful|earn|win)|\\s*[.;,!\\n|·•]|$)"),
+            Regex("(?i)(?:trf\\s+to|transfer\\s+to|merchant[:\\s]+|paid\\s+at|spent\\s+at|towards|to\\s+vpa)\\s*([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|refno|upi|txn|credited|avl|bal|using|a/c|acct|dated|earn|win)|\\s*[.;,!\\n|·•]|$)"),
             Regex("(?i);\\s*([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,35})\\s+credited\\b"),
-            Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct)|[.;,\\n]|$)")
+            Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct|earn|win)|\\s*[.;,!\\n|·•]|$)")
         )
 
         for (regex in merchantRegexes) {
-            val rawMatch = regex.find(combined)?.groupValues?.get(1)?.trim().orEmpty()
+            val rawMatch = regex.find(textForMerchant)?.groupValues?.get(1)?.trim().orEmpty()
             val cleaned = cleanMerchantName(rawMatch)
             if (cleaned.isNotBlank() && !isNoiseMerchant(cleaned)) {
                 return cleaned
@@ -392,7 +455,9 @@ object TransactionParser {
     private fun isNoiseMerchant(candidate: String): Boolean {
         val lower = candidate.lowercase(Locale.ROOT)
         return lower.length < 2 ||
-            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak", "apay", "wallet") ||
-            Regex("^(?:xx|x|\\*)?\\d+$").matches(lower)
+            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak", "apay", "wallet", "cust id") ||
+            "blockupi" in lower || "helpline" in lower || "tollfree" in lower ||
+            Regex("^(?:xx|x|\\*)?\\d+.*").matches(lower) ||
+            Regex("^(?:\\+?91|1800)\\d{6,}.*").matches(lower)
     }
 }

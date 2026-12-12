@@ -580,6 +580,8 @@ class ExpenseDatabase private constructor(context: Context) :
             parsed.paymentMethod == "Credit Card" || parsed.paymentMethod == "Debit Card" -> parsed.paymentMethod
             else -> existingMethod.ifBlank { parsed.paymentMethod }
         }
+        val newIsUpiApp = parsed.appName in TransactionParser.KNOWN_UPI_APP_NAMES
+        val oldIsUpiApp = existingApp in TransactionParser.KNOWN_UPI_APP_NAMES
         val betterApp = when {
             existingApp.isBlank() || existingApp == "UPI / Bank" -> parsed.appName
             parsed.appName.isBlank() || parsed.appName == "UPI / Bank" -> existingApp
@@ -588,6 +590,8 @@ class ExpenseDatabase private constructor(context: Context) :
             parsed.appName.contains(existingApp, ignoreCase = true) -> parsed.appName
             newIsCard && !oldIsCard -> "$existingApp · ${parsed.appName}"
             !newIsCard && oldIsCard -> "${parsed.appName} · $existingApp"
+            newIsUpiApp && !oldIsUpiApp -> "${parsed.appName} · $existingApp"
+            !newIsUpiApp && oldIsUpiApp -> "$existingApp · ${parsed.appName}"
             else -> existingApp
         }
 
