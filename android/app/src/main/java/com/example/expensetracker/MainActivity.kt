@@ -2197,45 +2197,11 @@ private fun EditExpenseDialog(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                "- ₹ ",
-                                fontSize = 30.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = CoralExpense
-                            )
-                            Box(contentAlignment = Alignment.Center) {
-                                if (amountText.isEmpty()) {
-                                    Text(
-                                        "0",
-                                        fontSize = 32.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = amountText,
-                                    onValueChange = { input ->
-                                        val clean = input.filter { it.isDigit() || it == '.' }
-                                        if (clean.count { it == '.' } <= 1) amountText = clean
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(MintPrimary),
-                                    textStyle = TextStyle(
-                                        fontSize = 32.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = CoralExpense,
-                                        textAlign = TextAlign.Center
-                                    ),
-                                    modifier = Modifier.width(IntrinsicSize.Min).defaultMinSize(minWidth = 28.dp)
-                                )
-                            }
-                        }
+                        HeroAmountField(
+                            value = amountText,
+                            onValueChange = { amountText = it },
+                            textColor = CoralExpense
+                        )
                     }
                 }
 
@@ -2476,45 +2442,11 @@ private fun AddExpenseDialog(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                "- ₹ ",
-                                fontSize = 30.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = CoralExpense
-                            )
-                            Box(contentAlignment = Alignment.Center) {
-                                if (amount.isEmpty()) {
-                                    Text(
-                                        "0",
-                                        fontSize = 34.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
-                                    )
-                                }
-                                BasicTextField(
-                                    value = amount,
-                                    onValueChange = { input ->
-                                        val clean = input.filter { it.isDigit() || it == '.' }
-                                        if (clean.count { it == '.' } <= 1) amount = clean
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(MintPrimary),
-                                    textStyle = TextStyle(
-                                        fontSize = 34.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        textAlign = TextAlign.Center
-                                    ),
-                                    modifier = Modifier.width(IntrinsicSize.Min).defaultMinSize(minWidth = 28.dp)
-                                )
-                            }
-                        }
+                        HeroAmountField(
+                            value = amount,
+                            onValueChange = { amount = it },
+                            textColor = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
 
@@ -2669,6 +2601,64 @@ private fun CategoryTileGrid(selected: String, onSelect: (String) -> Unit) {
 private fun categoryTileLabel(category: String): String = when (category) {
     "Food & Groceries" -> "Food &\nGroceries"
     else -> category
+}
+
+@Composable
+private fun HeroAmountField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    textColor: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            "- ₹ ",
+            fontSize = 30.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = CoralExpense
+        )
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier.widthIn(min = 36.dp, max = 230.dp)
+        ) {
+            // Invisible sizing twin ensures full digit width is never clipped
+            Text(
+                text = (value.ifEmpty { "0" }) + " ",
+                fontSize = 33.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.Transparent,
+                maxLines = 1
+            )
+            if (value.isEmpty()) {
+                Text(
+                    text = "0",
+                    fontSize = 33.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                    maxLines = 1
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = { input ->
+                    val clean = input.filter { it.isDigit() || it == '.' }
+                    if (clean.count { it == '.' } <= 1) onValueChange(clean)
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                cursorBrush = SolidColor(MintPrimary),
+                textStyle = TextStyle(
+                    fontSize = 33.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = textColor
+                ),
+                modifier = Modifier.matchParentSize()
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
