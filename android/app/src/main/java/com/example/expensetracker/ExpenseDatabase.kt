@@ -266,11 +266,11 @@ class ExpenseDatabase private constructor(context: Context) :
         category: String,
         note: String = "",
         source: String = "cash",
-        paymentMethod: String = "Cash"
+        paymentMethod: String = "Cash",
+        occurredAtMs: Long = System.currentTimeMillis()
     ): String {
         val id = UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
-        val iso = Instant.ofEpochMilli(now).toString()
+        val iso = Instant.ofEpochMilli(occurredAtMs).toString()
         val fp = "manual|$id"
         val cv = ContentValues().apply {
             put("id", id)
@@ -284,7 +284,7 @@ class ExpenseDatabase private constructor(context: Context) :
             put("app_name", if (source == "cash") "Cash" else "Manual")
             put("payment_method", paymentMethod)
             put("note", note.ifBlank { "Manual entry" })
-            put("occurred_at_ms", now)
+            put("occurred_at_ms", occurredAtMs)
             put("occurred_at_iso", iso)
             put("fingerprint", fp)
             put("status", "confirmed")
@@ -302,15 +302,22 @@ class ExpenseDatabase private constructor(context: Context) :
     @Synchronized
     fun updateTransaction(
         id: String,
+        amount: Double,
         merchant: String,
         category: String,
         note: String,
+        occurredAtMs: Long? = null,
         status: String = "confirmed"
     ) {
         val cv = ContentValues().apply {
+            put("amount", amount)
             put("merchant", merchant.trim().ifBlank { "Expense" })
             put("category", category.ifBlank { "Other" })
             put("note", note.trim())
+            if (occurredAtMs != null && occurredAtMs > 0L) {
+                put("occurred_at_ms", occurredAtMs)
+                put("occurred_at_iso", Instant.ofEpochMilli(occurredAtMs).toString())
+            }
             put("status", status)
             put("synced", 0)
         }

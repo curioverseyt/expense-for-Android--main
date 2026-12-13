@@ -914,6 +914,39 @@ body {
   border-color: var(--mint);
 }
 
+.contextDateInput {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.contextDateInput:focus {
+  border-color: var(--mint);
+}
+
+.editIconBtn {
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.editIconBtn:hover {
+  border-color: var(--mint);
+  color: var(--mint-dark);
+}
+
 .amountHeroCard {
   border: 1px solid var(--border);
   background: var(--surface-soft);

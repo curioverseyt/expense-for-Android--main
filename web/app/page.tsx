@@ -95,6 +95,30 @@ function getWalletBucket(tx: Tx): WalletFilter {
   return 'card';
 }
 
+function getLocalDateString(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function buildIsoFromDateInput(dateStr: string, refIso?: string): string {
+  const todayStr = getLocalDateString();
+  if (!refIso && dateStr === todayStr) return new Date().toISOString();
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return new Date().toISOString();
+  const base = refIso ? new Date(refIso) : new Date();
+  const target = new Date(
+    parts[0],
+    parts[1] - 1,
+    parts[2],
+    base.getHours(),
+    base.getMinutes(),
+    base.getSeconds()
+  );
+  return target.toISOString();
+}
+
 function formatDayHeading(iso: string): string {
   const d = new Date(iso);
   const now = new Date();
@@ -222,6 +246,14 @@ export default function Home() {
   const [category, setCategory] = useState('Food & Groceries');
   const [note, setNote] = useState('');
   const [addMethod, setAddMethod] = useState<'Cash' | 'UPI' | 'Credit Card'>('Cash');
+  const [addDate, setAddDate] = useState(() => getLocalDateString());
+
+  const [editingTx, setEditingTx] = useState<Tx | null>(null);
+  const [editAmount, setEditAmount] = useState('');
+  const [editMerchant, setEditMerchant] = useState('');
+  const [editCategory, setEditCategory] = useState('Other');
+  const [editNote, setEditNote] = useState('');
+  const [editDate, setEditDate] = useState(() => getLocalDateString());
 
   const [period, setPeriod] = useState<PeriodKey>('month');
   const [wallet, setWallet] = useState<WalletFilter>('all');
@@ -549,7 +581,7 @@ export default function Home() {
       app_name: addMethod,
       note: note.trim() || null,
       status: 'confirmed',
-      occurred_at: new Date().toISOString(),
+      occurred_at: buildIsoFromDateInput(addDate),
       fingerprint: crypto.randomUUID(),
     });
     setBusy(false);
@@ -559,11 +591,60 @@ export default function Home() {
       setMerchant('');
       setNote('');
       setCategory('Food & Groceries');
+      setAddDate(getLocalDateString());
       setShowAddModal(false);
       setUndoTxId(null);
       setMessage('Expense saved.');
       load();
     }
+  }
+
+  function openEditModal(tx: Tx) {
+    setEditingTx(tx);
+    setEditAmount(String(tx.amount));
+    setEditMerchant(tx.merchant || '');
+    setEditCategory(tx.category || 'Other');
+    setEditNote(tx.note || '');
+    setEditDate(getLocalDateString(new Date(tx.occurred_at)));
+  }
+
+  async function saveEditedExpense(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTx) return;
+    const numAmt = Number(editAmount);
+    if (!numAmt || numAmt <= 0) {
+      setMessage('Enter a valid amount greater than 0.');
+      return;
+    }
+    setBusy(true);
+    const { error } = await db
+      .from('transactions')
+      .update({
+        amount: numAmt,
+        merchant: editMerchant.trim() || 'Expense',
+        category: editCategory,
+        note: editNote.trim() || null,
+        occurred_at: buildIsoFromDateInput(editDate, editingTx.occurred_at),
+        status: 'confirmed',
+      })
+      .eq('id', editingTx.id);
+    setBusy(false);
+    if (error) {
+      setMessage(formatDbError(error.message));
+      return;
+    }
+    const pattern = (editingTx.upi_id || editMerchant || '').trim().toLowerCase();
+    if (pattern.length >= 2 && editCategory !== 'Other') {
+      await db
+        .from('merchant_rules')
+        .upsert(
+          { pattern, category: editCategory, updated_at: new Date().toISOString() },
+          { onConflict: 'user_id,pattern' }
+        );
+    }
+    setEditingTx(null);
+    setMessage('Expense updated.');
+    load();
   }
 
   async function updateCategory(tx: Tx, newCategory: string) {
@@ -892,6 +973,14 @@ export default function Home() {
                         <strong className="expenseAmt txAmount">
                           -{formatInr(Number(r.amount), 2)}
                         </strong>
+                        <button
+                          type="button"
+                          className="editIconBtn"
+                          onClick={() => openEditModal(r)}
+                          title="Edit amount, shop, category, or date"
+                        >
+                          ✎
+                        </button>
                         <button
                           type="button"
                           className="deleteIconBtn"
@@ -1625,7 +1714,14 @@ export default function Home() {
                     {m === 'Cash' ? '💵 Cash' : m === 'UPI' ? '📲 UPI' : '💳 Card'}
                   </button>
                 ))}
-                <span className="contextChipBtn">📅 Today</span>
+                <input
+                  type="date"
+                  className="contextDateInput"
+                  value={addDate}
+                  max={getLocalDateString()}
+                  onChange={(e) => setAddDate(e.target.value || getLocalDateString())}
+                  aria-label="Expense date"
+                />
               </div>
 
               <div className="amountHeroCard">
@@ -1707,6 +1803,122 @@ export default function Home() {
               <button type="submit" className="btnPrimary fullSaveBtn" disabled={busy}>
                 {busy ? 'Saving...' : 'Save Expense'}
               </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingTx && (
+        <div
+          className="modalBackdrop"
+          onClick={() => setEditingTx(null)}
+        >
+          <div className="modalCard" onClick={(e) => e.stopPropagation()}>
+            <div className="cardHead">
+              <div>
+                <h2>Edit Expense</h2>
+                <p className="mutedText">
+                  {editingTx.payment_method || 'Payment'} · {editingTx.app_name || editingTx.source}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="deleteIconBtn"
+                onClick={() => setEditingTx(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={saveEditedExpense} className="modalForm">
+              <div className="contextChipsRow">
+                <input
+                  type="date"
+                  className="contextDateInput"
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value || getLocalDateString())}
+                  aria-label="Expense date"
+                />
+              </div>
+
+              <div className="amountHeroCard">
+                <span className="amountHeroCaption">AMOUNT SPENT (TAP TO EDIT)</span>
+                <div className="amountHeroInputWrap">
+                  <span className="amountHeroPrefix">- ₹</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="amountHeroInput"
+                    value={editAmount}
+                    onChange={(e) => setEditAmount(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <div className="stepLabelRow">
+                  <span>Category *</span>
+                  <span className="stepSelectedMint">{editCategory}</span>
+                </div>
+                <div className="catTileGrid">
+                  {CATEGORIES.map((x) => {
+                    const meta = CATEGORY_META[x] || CATEGORY_META.Other;
+                    const active = editCategory === x;
+                    return (
+                      <button
+                        type="button"
+                        key={x}
+                        className={`catTileCard ${active ? 'active' : ''}`}
+                        onClick={() => setEditCategory(x)}
+                      >
+                        <span
+                          className="catTileIcon"
+                          style={{ background: meta.bg, color: meta.color }}
+                        >
+                          <CategoryGlyph category={x} />
+                        </span>
+                        <span className="catTileLabel">{x}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="field">
+                <span>Paid to *</span>
+                <input
+                  value={editMerchant}
+                  onChange={(e) => setEditMerchant(e.target.value)}
+                  placeholder="Shop or person"
+                />
+              </label>
+
+              <label className="field">
+                <span>Note (optional)</span>
+                <input
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Add any short note"
+                />
+              </label>
+
+              <div className="modalActions">
+                <button
+                  type="button"
+                  className="btnGhost"
+                  onClick={() => {
+                    const id = editingTx.id;
+                    setEditingTx(null);
+                    moveToTrash(id);
+                  }}
+                >
+                  Trash
+                </button>
+                <button type="submit" className="btnPrimary fullSaveBtn" disabled={busy}>
+                  {busy ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
             </form>
           </div>
         </div>

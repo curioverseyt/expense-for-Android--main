@@ -72,6 +72,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 private val MintPrimary = Color(0xFF12C48B)
 private val MintDark = Color(0xFF0EA976)
@@ -415,8 +416,16 @@ fun ExpenseTrackerApp(
         EditExpenseDialog(
             expense = expense,
             onDismiss = { editingExpense = null },
-            onSave = { merchant, category, note, saveRule ->
-                db.updateTransaction(expense.id, merchant, category, note, status = "confirmed")
+            onSave = { amount, merchant, category, note, occurredAtMs, saveRule ->
+                db.updateTransaction(
+                    id = expense.id,
+                    amount = amount,
+                    merchant = merchant,
+                    category = category,
+                    note = note,
+                    occurredAtMs = occurredAtMs,
+                    status = "confirmed"
+                )
                 if (saveRule && category != "Other") {
                     val ruleTarget = expense.upiId.ifBlank { merchant }
                     db.upsertRule(ruleTarget, category, applyToPending = true)
@@ -445,14 +454,15 @@ fun ExpenseTrackerApp(
         AddExpenseDialog(
             recentMerchants = recentMerchants,
             onDismiss = { showAddDialog = false },
-            onSave = { amount, merchant, category, note, method ->
+            onSave = { amount, merchant, category, note, method, occurredAtMs ->
                 db.insertManual(
                     amount = amount,
                     merchant = merchant,
                     category = category,
                     note = note,
                     source = if (method == "Cash") "cash" else "manual",
-                    paymentMethod = method
+                    paymentMethod = method,
+                    occurredAtMs = occurredAtMs
                 )
                 SyncManager.syncAsync(context)
                 showAddDialog = false
@@ -2088,13 +2098,32 @@ private fun SetupTab(
 private fun EditExpenseDialog(
     expense: ExpenseRecord,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, category: String, note: String, saveRule: Boolean) -> Unit,
+    onSave: (amount: Double, merchant: String, category: String, note: String, occurredAtMs: Long, saveRule: Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
-    var merchant by remember { mutableStateOf(expense.merchant) }
-    var category by remember { mutableStateOf(expense.category) }
-    var note by remember { mutableStateOf(expense.note) }
+    val initialAmount = remember(expense.id, expense.amount) {
+        if (expense.amount % 1.0 == 0.0) expense.amount.toLong().toString()
+        else "%.2f".format(Locale.US, expense.amount).trimEnd('0').trimEnd('.')
+    }
+    var amountText by remember(expense.id) { mutableStateOf(initialAmount) }
+    var merchant by remember(expense.id) { mutableStateOf(expense.merchant) }
+    var category by remember(expense.id) { mutableStateOf(expense.category) }
+    var note by remember(expense.id) { mutableStateOf(expense.note) }
+    var occurredAtMs by remember(expense.id) { mutableStateOf(expense.occurredAtMs) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var saveRule by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf("") }
+
+    if (showDatePicker) {
+        ExpenseDatePickerDialog(
+            initialMs = occurredAtMs,
+            onDismiss = { showDatePicker = false },
+            onDateSelected = { selectedUtcMs ->
+                occurredAtMs = combineDateWithReferenceTime(selectedUtcMs, occurredAtMs)
+                showDatePicker = false
+            }
+        )
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -2134,6 +2163,22 @@ private fun EditExpenseDialog(
                     }
                 }
 
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AssistChip(
+                        onClick = { showDatePicker = true },
+                        label = {
+                            Text(
+                                "📅 ${formatDateChipLabel(occurredAtMs)} ▾",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MintDark
+                            )
+                        }
+                    )
+                }
+
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -2144,20 +2189,53 @@ private fun EditExpenseDialog(
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            "AMOUNT SPENT",
+                            "AMOUNT SPENT (TAP TO EDIT)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                         )
-                        Text(
-                            "- ${formatInr(expense.amount)}",
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = CoralExpense
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "- ₹ ",
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = CoralExpense
+                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                if (amountText.isEmpty()) {
+                                    Text(
+                                        "0",
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = amountText,
+                                    onValueChange = { input ->
+                                        val clean = input.filter { it.isDigit() || it == '.' }
+                                        if (clean.count { it == '.' } <= 1) amountText = clean
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(MintPrimary),
+                                    textStyle = TextStyle(
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = CoralExpense,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    modifier = Modifier.width(IntrinsicSize.Min).defaultMinSize(minWidth = 28.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2218,6 +2296,10 @@ private fun EditExpenseDialog(
                     )
                 }
 
+                if (errorMsg.isNotBlank()) {
+                    Text(errorMsg, color = CoralExpense, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2230,7 +2312,14 @@ private fun EditExpenseDialog(
                         Text("Trash", color = CoralExpense, fontWeight = FontWeight.Bold)
                     }
                     Button(
-                        onClick = { onSave(merchant, category, note, saveRule) },
+                        onClick = {
+                            val parsedAmt = amountText.toDoubleOrNull()
+                            if (parsedAmt == null || parsedAmt <= 0.0) {
+                                errorMsg = "Please enter an amount greater than 0"
+                            } else {
+                                onSave(parsedAmt, merchant, category, note, occurredAtMs, saveRule)
+                            }
+                        },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MintPrimary, contentColor = Color.White),
                         modifier = Modifier.weight(1f).height(50.dp)
@@ -2248,14 +2337,27 @@ private fun EditExpenseDialog(
 private fun AddExpenseDialog(
     recentMerchants: List<String>,
     onDismiss: () -> Unit,
-    onSave: (amount: Double, merchant: String, category: String, note: String, method: String) -> Unit
+    onSave: (amount: Double, merchant: String, category: String, note: String, method: String, occurredAtMs: Long) -> Unit
 ) {
     var amount by remember { mutableStateOf("") }
     var merchant by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Food & Groceries") }
     var note by remember { mutableStateOf("") }
     var method by remember { mutableStateOf("Cash") }
+    var occurredAtMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var showDatePicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
+
+    if (showDatePicker) {
+        ExpenseDatePickerDialog(
+            initialMs = occurredAtMs,
+            onDismiss = { showDatePicker = false },
+            onDateSelected = { selectedUtcMs ->
+                occurredAtMs = combineDateWithReferenceTime(selectedUtcMs, System.currentTimeMillis())
+                showDatePicker = false
+            }
+        )
+    }
 
     val quickShops = remember(recentMerchants) {
         if (recentMerchants.isNotEmpty()) recentMerchants
@@ -2329,8 +2431,14 @@ private fun AddExpenseDialog(
                         )
                     }
                     AssistChip(
-                        onClick = {},
-                        label = { Text("📅 Today") }
+                        onClick = { showDatePicker = true },
+                        label = {
+                            Text(
+                                "📅 ${formatDateChipLabel(occurredAtMs)} ▾",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MintDark
+                            )
+                        }
                     )
                     AssistChip(
                         onClick = {
@@ -2482,7 +2590,7 @@ private fun AddExpenseDialog(
                         if (amt == null || amt <= 0.0) {
                             errorMsg = "Please enter an amount greater than 0"
                         } else {
-                            onSave(amt, merchant.trim().ifBlank { "$method expense" }, category, note.trim(), method)
+                            onSave(amt, merchant.trim().ifBlank { "$method expense" }, category, note.trim(), method, occurredAtMs)
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -2561,6 +2669,62 @@ private fun CategoryTileGrid(selected: String, onSelect: (String) -> Unit) {
 private fun categoryTileLabel(category: String): String = when (category) {
     "Food & Groceries" -> "Food &\nGroceries"
     else -> category
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExpenseDatePickerDialog(
+    initialMs: Long,
+    onDismiss: () -> Unit,
+    onDateSelected: (Long) -> Unit
+) {
+    val initialUtcMs = remember(initialMs) {
+        val localCal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(localCal.get(Calendar.YEAR), localCal.get(Calendar.MONTH), localCal.get(Calendar.DAY_OF_MONTH))
+        }.timeInMillis
+    }
+    val state = rememberDatePickerState(initialSelectedDateMillis = initialUtcMs)
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            Button(
+                onClick = {
+                    val chosen = state.selectedDateMillis ?: initialUtcMs
+                    onDateSelected(chosen)
+                }
+            ) { Text("Done") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    ) {
+        DatePicker(state = state)
+    }
+}
+
+private fun combineDateWithReferenceTime(selectedUtcMs: Long, referenceLocalMs: Long): Long {
+    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = selectedUtcMs }
+    val refCal = Calendar.getInstance().apply { timeInMillis = referenceLocalMs }
+    refCal.set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+    refCal.set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+    refCal.set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+    return refCal.timeInMillis
+}
+
+private fun formatDateChipLabel(ms: Long): String {
+    val keyFmt = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+    val now = Calendar.getInstance()
+    val todayKey = keyFmt.format(now.time)
+    now.add(Calendar.DAY_OF_YEAR, -1)
+    val yestKey = keyFmt.format(now.time)
+    val target = keyFmt.format(Date(ms))
+    return when (target) {
+        todayKey -> "Today"
+        yestKey -> "Yesterday"
+        else -> SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(ms))
+    }
 }
 
 private data class CategorySummary(val category: String, val total: Double, val count: Int)
