@@ -2379,7 +2379,7 @@ private fun AddExpenseDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = CoralExpense
                             )
-                            Box(contentAlignment = Alignment.CenterStart) {
+                            Box(contentAlignment = Alignment.Center) {
                                 if (amount.isEmpty()) {
                                     Text(
                                         "0",
@@ -2400,9 +2400,10 @@ private fun AddExpenseDialog(
                                     textStyle = TextStyle(
                                         fontSize = 34.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center
                                     ),
-                                    modifier = Modifier.widthIn(min = 60.dp, max = 200.dp)
+                                    modifier = Modifier.width(IntrinsicSize.Min).defaultMinSize(minWidth = 28.dp)
                                 )
                             }
                         }

@@ -134,4 +134,29 @@ class TransactionParserTest {
         assertEquals("Ramesh", realWhatsappPay.merchant)
         assertEquals("WhatsApp Pay", realWhatsappPay.appName)
     }
+
+    @Test
+    fun ignoresIncomingBankTransferAndParsesHdfcSms() {
+        val incoming = TransactionParser.parseDetailed(
+            text = "Rs 5000.00 transferred to your A/c XX1234 via IMPS by RAHUL",
+            sender = "AD-HDFCBK-S"
+        )
+        assertNull(incoming.expense)
+
+        val dueEbill = TransactionParser.parseDetailed(
+            text = "Your HDFC Card bill of Rs 18500.00 is due on 28 Dec. Click to pay",
+            sender = "AD-HDFCBK-S"
+        )
+        assertNull(dueEbill.expense)
+
+        val hdfcDebit = TransactionParser.parse(
+            text = "Sent Rs.500.00 From HDFC Bank A/C *1234 To SWIGGY On 12/12/26 Ref 634512345678 Not You? Call 18002586161",
+            sender = "AD-HDFCBK-S"
+        )
+        assertNotNull(hdfcDebit)
+        assertEquals(500.0, hdfcDebit!!.amount, 0.01)
+        assertEquals("SWIGGY", hdfcDebit.merchant)
+        assertEquals("634512345678", hdfcDebit.utr)
+        assertEquals("HDFC Bank", hdfcDebit.appName)
+    }
 }

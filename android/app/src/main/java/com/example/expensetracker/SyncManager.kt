@@ -93,21 +93,28 @@ object SyncManager {
         var pulled = 0
 
         try {
-            val pending = db.getPendingSyncRecords()
-            for (record in pending) {
-                if (record.deleted) {
-                    val deletedOk = deleteRemote(baseUrl, anonKey, token, record)
-                    if (deletedOk) {
-                        db.hardDelete(record.id)
-                        pushed++
-                    }
-                } else {
-                    val upsertOk = upsertRemote(baseUrl, anonKey, token, record)
-                    if (upsertOk) {
-                        db.markSynced(record.id)
-                        pushed++
+            while (true) {
+                val pending = db.getPendingSyncRecords()
+                if (pending.isEmpty()) break
+                var batchProgress = false
+                for (record in pending) {
+                    if (record.deleted) {
+                        val deletedOk = deleteRemote(baseUrl, anonKey, token, record)
+                        if (deletedOk) {
+                            db.hardDelete(record.id)
+                            pushed++
+                            batchProgress = true
+                        }
+                    } else {
+                        val upsertOk = upsertRemote(baseUrl, anonKey, token, record)
+                        if (upsertOk) {
+                            db.markSynced(record.id)
+                            pushed++
+                            batchProgress = true
+                        }
                     }
                 }
+                if (!batchProgress) break
             }
 
             if (pullRemote) {

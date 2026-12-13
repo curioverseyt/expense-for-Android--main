@@ -1,6 +1,7 @@
 package com.example.expensetracker
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -16,11 +17,26 @@ sealed class CaptureOutcome {
 
 object Capture {
 
+    private fun isJwtValid(jwt: String?): Boolean {
+        if (jwt.isNullOrBlank()) return false
+        return try {
+            val parts = jwt.split('.')
+            if (parts.size != 3) return false
+            val payload = String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
+            val exp = JSONObject(payload).optLong("exp", 0L)
+            val nowSec = System.currentTimeMillis() / 1000L
+            exp > nowSec + 120L
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun tokenFor(context: Context): String? {
         val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
         val current = prefs.getString("access_token", null)
+        if (isJwtValid(current)) return current
         val refresh = prefs.getString("refresh_token", null)
-        if (refresh.isNullOrBlank()) return current
+        if (refresh.isNullOrBlank()) return null
         return try {
             val base = SyncManager.getUrl(context)
             val key = SyncManager.getAnonKey(context)
@@ -33,13 +49,15 @@ object Capture {
                 setRequestProperty("Content-Type", "application/json")
             }
             c.outputStream.use { it.write(JSONObject().put("refresh_token", refresh).toString().toByteArray()) }
-            if (c.responseCode !in 200..299) {
+            val code = c.responseCode
+            if (code !in 200..299) {
                 c.disconnect()
-                return current
+                return if (code in 400..403) null else current
             }
             val obj = JSONObject(c.inputStream.bufferedReader().readText())
             c.disconnect()
-            val access = obj.optString("access_token", current ?: return null)
+            val access = obj.optString("access_token", "")
+            if (access.isBlank()) return null
             prefs.edit()
                 .putString("access_token", access)
                 .putString("refresh_token", obj.optString("refresh_token", refresh))

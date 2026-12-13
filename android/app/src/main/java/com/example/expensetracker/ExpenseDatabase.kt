@@ -516,10 +516,12 @@ class ExpenseDatabase private constructor(context: Context) :
     @Synchronized
     fun upsertFromRemote(record: ExpenseRecord) {
         val db = writableDatabase
-        db.rawQuery("SELECT synced, deleted FROM transactions WHERE id = ? OR fingerprint = ? LIMIT 1", arrayOf(record.id, record.fingerprint)).use { c ->
+        var existingUtr = ""
+        db.rawQuery("SELECT synced, deleted, utr FROM transactions WHERE id = ? OR fingerprint = ? LIMIT 1", arrayOf(record.id, record.fingerprint)).use { c ->
             if (c.moveToFirst()) {
                 val synced = c.getInt(0) == 1
                 val deleted = c.getInt(1) == 1
+                existingUtr = c.getString(2).orEmpty()
                 if (!synced || deleted) return
             }
         }
@@ -529,6 +531,7 @@ class ExpenseDatabase private constructor(context: Context) :
             put("currency", record.currency)
             put("merchant", record.merchant)
             put("upi_id", record.upiId)
+            put("utr", existingUtr)
             put("category", record.category)
             put("source", record.source)
             put("app_name", record.appName)
@@ -798,7 +801,7 @@ class ExpenseDatabase private constructor(context: Context) :
                 put("currency", o.optString("currency", "INR"))
                 put("merchant", o.optString("merchant", "Expense"))
                 put("upi_id", o.optString("upi_id", ""))
-                put("utr", "")
+                put("utr", o.optString("utr", ""))
                 put("category", o.optString("category", "Other"))
                 put("source", o.optString("source", "manual"))
                 put("app_name", o.optString("app_name", ""))
