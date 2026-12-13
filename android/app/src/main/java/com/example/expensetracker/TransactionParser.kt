@@ -79,7 +79,10 @@ object TransactionParser {
         "Bill due / reminder" to Regex(
             "(?i)\\b(?:bill\\s+(?:is\\s+)?generated|bill\\s+(?:is\\s+)?due|(?:payment|amount|total|min(?:imum)?|card|emi|recharge|postpaid|electricity|broadband)\\s+(?:bill\\s+)?(?:is\\s+)?due|due\\s+(?:on|by|date|today|tomorrow|soon|in\\s+\\d+)|overdue|past\\s+due|upcoming\\s+(?:bill|payment|autopay)|bill\\s+reminder|payment\\s+reminder|tap\\s+to\\s+pay|click\\s+to\\s+pay|pay\\s+(?:now|bill|before|by|today)|for\\s+uninterrupted\\s+service|avoid\\s+late\\s+fee|ignore\\s+if\\s+(?:you(?:'ve|\\s+have)?\\s+)?already\\s+paid|statement\\s+(?:is\\s+)?generated|e-?statement|will\\s+be\\s+(?:auto[- ]?)?debited|to\\s+be\\s+debited|autopay\\s+scheduled|auto[- ]?debit\\s+scheduled)\\b"
         ),
-        "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|unsubscribe)\\b")
+        "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|unsubscribe)\\b"),
+        "Chat / media" to Regex(
+            "(?i)(?:\\b(?:sent|received|forwarded|deleted)\\s+(?:a|an|\\d+)\\s+(?:photo|photos|image|images|pic|pics|picture|pictures|video|videos|gif|gifs|sticker|stickers|file|files|doc|docs|document|documents|voice(?:\\s+message|\\s+note)?|audio|message|messages|contact|contacts|location|reel|reels|status)\\b|\\b(?:missed\\s+(?:voice|video)\\s+call|new\\s+messages?|this\\s+message\\s+was\\s+deleted|waiting\\s+for\\s+this\\s+message)\\b)"
+        )
     )
 
     private val INCOMING_OR_REWARD_PATTERNS = listOf(
@@ -101,7 +104,8 @@ object TransactionParser {
 
     private val AMOUNT_REGEX_LIST = listOf(
         Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)?\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])")
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
     )
 
     private val UPI_ID_REGEX = Regex(
@@ -177,11 +181,18 @@ object TransactionParser {
             }
         }
 
-        val isKnownPaymentApp = isSupportedPaymentPackage(packageName)
+        val isKnownPaymentApp = isSupportedPaymentPackage(packageName) &&
+            packageName != "com.whatsapp" &&
+            packageName != "com.whatsapp.w4b"
         if (!EXPENSE_KEYWORDS.containsMatchIn(combined) &&
             !(isKnownPaymentApp && PAYMENT_APP_SUCCESS_FALLBACK.containsMatchIn(combined))
         ) {
             return ParseAttemptResult(ignoreReason = "Ignored (no debit keyword)")
+        }
+
+        val hasCurrency = Regex("(?i)(?:₹|INR|Rs\\.?)").containsMatchIn(combined)
+        if ((packageName == "com.whatsapp" || packageName == "com.whatsapp.w4b") && !hasCurrency) {
+            return ParseAttemptResult(ignoreReason = "Ignored (WhatsApp chat without currency)")
         }
 
         val amount = extractAmount(combined)

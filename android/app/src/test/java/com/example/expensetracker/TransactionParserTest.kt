@@ -106,4 +106,32 @@ class TransactionParserTest {
         assertEquals("Tea Stall", navi.merchant)
         assertEquals("Navi", navi.appName)
     }
+
+    @Test
+    fun ignoresWhatsappChatSentPhotosAndStillParsesWhatsappPay() {
+        val chatPhoto = TransactionParser.parseDetailed(
+            title = "Ay Mi Amor ❤️",
+            text = "📷 Sent 2 photos",
+            packageName = "com.whatsapp"
+        )
+        assertNull(chatPhoto.expense)
+        assertFalse(TransactionParser.looksLikeExpenseAlert("Ay Mi Amor ❤️ 📷 Sent 2 photos"))
+
+        val chatNoCurrency = TransactionParser.parseDetailed(
+            title = "Rahul",
+            text = "Sent 5 files and paid 2 times earlier",
+            packageName = "com.whatsapp"
+        )
+        assertNull(chatNoCurrency.expense)
+
+        val realWhatsappPay = TransactionParser.parse(
+            title = "WhatsApp",
+            text = "You sent ₹350 to Ramesh via WhatsApp Pay",
+            packageName = "com.whatsapp"
+        )
+        assertNotNull(realWhatsappPay)
+        assertEquals(350.0, realWhatsappPay!!.amount, 0.01)
+        assertEquals("Ramesh", realWhatsappPay.merchant)
+        assertEquals("WhatsApp Pay", realWhatsappPay.appName)
+    }
 }
