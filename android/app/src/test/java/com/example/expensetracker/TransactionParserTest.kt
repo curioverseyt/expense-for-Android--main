@@ -159,4 +159,32 @@ class TransactionParserTest {
         assertEquals("634512345678", hdfcDebit.utr)
         assertEquals("HDFC Bank", hdfcDebit.appName)
     }
+
+    @Test
+    fun parsesTenRupeeDebitsAcrossIciciSbiAndOtpWarningSms() {
+        val icici = TransactionParser.parse(
+            text = "Dear Customer, your ICICI Bank Account XX123 is debited for Rs 10.00 on 14-Dec-26; RAHUL credited. UPI:634512345678",
+            sender = "AD-ICICIB-S"
+        )
+        assertNotNull(icici)
+        assertEquals(10.0, icici!!.amount, 0.01)
+        assertEquals("RAHUL", icici.merchant)
+        assertEquals("ICICI Bank", icici.appName)
+
+        val sbi = TransactionParser.parse(
+            text = "Dear UPI user A/C X1234 debited by 10.0 on date 14Dec26 trf to SHARMA Refno 634599887766. Do not share OTP or UPI PIN. -SBI",
+            sender = "AD-SBIUPI-S"
+        )
+        assertNotNull(sbi)
+        assertEquals(10.0, sbi!!.amount, 0.01)
+        assertEquals("SHARMA", sbi.merchant)
+        assertEquals("634599887766", sbi.utr)
+        assertEquals("SBI", sbi.appName)
+
+        val otpOnly = TransactionParser.parseDetailed(
+            text = "Your OTP is 456123 for transaction of Rs 10.00 at Swiggy. Do not share OTP.",
+            sender = "AD-HDFCBK-S"
+        )
+        assertNull(otpOnly.expense)
+    }
 }

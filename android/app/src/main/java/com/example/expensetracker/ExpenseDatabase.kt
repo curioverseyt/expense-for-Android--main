@@ -172,7 +172,7 @@ class ExpenseDatabase private constructor(context: Context) :
                 """
                 SELECT id, merchant, upi_id, category, app_name, status, utr, payment_method
                 FROM transactions
-                WHERE deleted = 0 AND utr = ?
+                WHERE deleted = 0 AND trashed = 0 AND utr = ?
                 LIMIT 1
                 """.trimIndent(),
                 arrayOf(parsed.utr)
@@ -200,9 +200,9 @@ class ExpenseDatabase private constructor(context: Context) :
         val windowEnd = parsed.occurredAtMs + 180_000L
         db.rawQuery(
             """
-            SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method
+            SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method, source, occurred_at_ms
             FROM transactions
-            WHERE deleted = 0
+            WHERE deleted = 0 AND trashed = 0
               AND source IN ('notification', 'sms', 'bank_alert')
               AND occurred_at_ms BETWEEN ? AND ?
             ORDER BY occurred_at_ms DESC
@@ -211,7 +211,15 @@ class ExpenseDatabase private constructor(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val existingAmount = c.getDouble(1)
-                if (abs(existingAmount - parsed.amount) < 0.01) {
+                if (abs(existingAmount - parsed.amount) >= 0.01) continue
+                val existingUtr = c.getString(7)
+                // Different non-blank UTRs are definitely two distinct transactions even for the same amount
+                if (existingUtr.isNotBlank() && parsed.utr.isNotBlank() && existingUtr != parsed.utr) continue
+                val existingSource = c.getString(9)
+                val existingTime = c.getLong(10)
+                val isDifferentChannel = (existingSource == "notification") != (source == "notification")
+                val isNearSimultaneous = abs(parsed.occurredAtMs - existingTime) <= 15_000L
+                if (isDifferentChannel || isNearSimultaneous) {
                     return mergeIntoExisting(
                         db = db,
                         existingId = c.getString(0),
@@ -220,7 +228,7 @@ class ExpenseDatabase private constructor(context: Context) :
                         existingCategory = c.getString(4),
                         existingApp = c.getString(5),
                         existingStatus = c.getString(6),
-                        existingUtr = c.getString(7),
+                        existingUtr = existingUtr,
                         existingMethod = c.getString(8),
                         parsed = parsed,
                         classification = classification

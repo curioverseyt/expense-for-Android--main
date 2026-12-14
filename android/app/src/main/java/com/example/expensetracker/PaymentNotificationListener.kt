@@ -49,8 +49,19 @@ class PaymentNotificationListener : NotificationListenerService() {
             ?.filter { it.isNotBlank() }
             ?.joinToString(" ")
             .orEmpty()
+        @Suppress("DEPRECATION")
+        val messagingLines = (extras.getParcelableArray(Notification.EXTRA_MESSAGES))
+            ?.mapNotNull { item ->
+                val bundle = item as? android.os.Bundle ?: return@mapNotNull null
+                val sender = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                val msgText = bundle.getCharSequence("text")?.toString()?.trim().orEmpty()
+                listOf(sender, msgText).filter { it.isNotBlank() }.joinToString(" ")
+            }
+            ?.filter { it.isNotBlank() }
+            ?.joinToString(" ")
+            .orEmpty()
 
-        val combined = listOf(title, text, big, sub, summary, info, lines, ticker)
+        val combined = listOf(title, text, big, sub, summary, info, lines, messagingLines, ticker)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(" ")
@@ -72,7 +83,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                 context = appContext,
                 title = title,
                 text = text,
-                bigText = listOf(big, sub, summary, info, lines, ticker).filter { it.isNotBlank() }.joinToString(" "),
+                bigText = listOf(big, sub, summary, info, lines, messagingLines, ticker).filter { it.isNotBlank() }.joinToString(" "),
                 source = sourceType,
                 packageName = pkg,
                 occurredAtMs = timestamp

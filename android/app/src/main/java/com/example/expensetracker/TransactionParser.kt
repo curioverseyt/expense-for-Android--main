@@ -56,7 +56,13 @@ object TransactionParser {
         "com.sbi.SBIFreedomPlus" to "SBI YONO Lite",
         "com.axis.mobile" to "Axis Mobile",
         "com.msf.kbank.mobile" to "Kotak Bank",
-        "com.kotak811mobilebankingapp.instabanking" to "Kotak811"
+        "com.kotak811mobilebankingapp.instabanking" to "Kotak811",
+        "com.bob.ubanking" to "Bank of Baroda",
+        "com.infrasoft.uboi" to "Union Bank",
+        "com.canarabank.mobility" to "Canara Bank",
+        "com.fss.pnbpsp" to "PNB UPI",
+        "com.idfcfirstbank.optimus" to "IDFC First",
+        "com.federalbank.fedmobile" to "Federal Bank"
     )
 
     val KNOWN_UPI_APP_NAMES: Set<String> = setOf(
@@ -73,7 +79,7 @@ object TransactionParser {
     )
 
     private val HARD_IGNORE_PATTERNS = listOf(
-        "OTP / PIN" to Regex("(?i)\\b(otp|one time password|verification code|cvv|mpin|upi pin)\\b"),
+        "OTP / PIN" to Regex("(?i)(?<!share\\s)(?<!disclose\\s)\\b(otp\\s+(?:is|for|to|:)|one time password|verification code|cvv\\s+(?:is|:)|mpin\\s+(?:is|:)|enter\\s+(?:your\\s+)?upi\\s+pin)\\b"),
         "Payment request" to Regex("(?i)\\b(has requested|is requesting|requesting|collect request|requested\\s+(?:₹|rs\\.?|inr)|approve request|payment request)\\b"),
         "Failed/Cancelled" to Regex("(?i)\\b(failed|declined|unsuccessful|cancelled|canceled|not completed|expired|timed out|reversed|insufficient balance|could not be processed)\\b"),
         "Bill due / reminder" to Regex(
@@ -86,26 +92,26 @@ object TransactionParser {
     )
 
     private val INCOMING_OR_REWARD_PATTERNS = listOf(
-        "Incoming credit" to Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|received\\s+from|money received|cashback received|cashback credited|your cashback of|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|(?:credited|transferred|deposited|paid|sent)\\s+(?:to|into|in)\\s+your\\b|your (?:a/c|acct|account|wallet).*?(?:credited|deposited)|added to (?:your\\s+)?(?:wallet|apay\\s+balance|amazon\\s+pay\\s+balance)|loaded\\s+(?:into|to|in)\\s+your\\s+wallet)\\b"),
+        "Incoming credit" to Regex("(?i)\\b(paid you|sent you|received\\s+(?:₹|rs\\.?|inr|payment|money)|received\\s+from|money received|cashback received|cashback credited|your cashback of|refund(?:ed)?\\s+(?:of|to)?\\s*(?:₹|rs\\.?|inr)|(?:credited|transferred|deposited|paid|sent)\\s+(?:to|into|in)\\s+your\\b|your\\s+(?:a/c|acct|account|wallet|bank\\s+a/c)\\s+(?:no\\.?\\s*)?[x*\\d]*\\s*(?:has\\s+been|is|was)?\\s*(?:credited|deposited)|added to (?:your\\s+)?(?:wallet|apay\\s+balance|amazon\\s+pay\\s+balance)|loaded\\s+(?:into|to|in)\\s+your\\s+wallet)\\b"),
         "Reward/Scratch card" to Regex("(?i)\\b(win up ?to|cashback up ?to|scratch card|reward unlocked|you won a reward|earned as part of|earned\\s+\\d+\\s+(?:jewels|kiwis|kcoins|coins))\\b")
     )
 
     private val STRONG_OUTGOING_DEBIT = Regex(
-        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|spent|sent|transferred)\\b"
+        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via|to)|deducted\\s+(?:from|for|by|with)|debit\\s+of\\s+(?:₹|rs\\.?|inr)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|deducted|spent|sent|transferred)\\b"
     )
 
     private val EXPENSE_KEYWORDS = Regex(
-        "(?i)\\b(debited|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|amt sent|money sent|you paid|you sent|you spent|money transfer of)\\b"
+        "(?i)\\b(debited|debit of|debit txn|deducted|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|amt sent|amt dr|dr\\.?\\s*(?:by|for|rs|inr|₹)|money sent|you paid|you sent|you spent|money transfer of)\\b"
     )
 
     private val PAYMENT_APP_SUCCESS_FALLBACK = Regex(
-        "(?i)\\b(?:transaction|payment|transfer|upi\\s+payment)\\s+(?:of\\s+(?:₹|rs\\.?|inr)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+)?(?:to|at|towards|for)?[^\\n]{0,40}\\bsuccessful\\b"
+        "(?i)\\b(?:transaction|payment|transfer|upi\\s+payment)\\s+(?:is\\s+|of\\s+(?:₹|rs\\.?|inr)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+)?(?:to|at|towards|for)?[^\\n]{0,40}\\bsuccessful\\b|\\bsuccessful\\b[^\\n]{0,25}(?:₹|rs\\.?|inr)"
     )
 
     private val AMOUNT_REGEX_LIST = listOf(
         Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
     )
 
     private val UPI_ID_REGEX = Regex(
