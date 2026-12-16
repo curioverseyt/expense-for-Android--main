@@ -70,8 +70,9 @@ class PaymentNotificationListener : NotificationListenerService() {
         val shouldInspect = when {
             pkg == "com.whatsapp" || pkg == "com.whatsapp.w4b" -> TransactionParser.looksLikeExpenseAlert(combined)
             TransactionParser.isSupportedPaymentPackage(pkg) -> true
+            TransactionParser.isSmsPackage(pkg) -> TransactionParser.looksLikeExpenseAlert(combined)
             TransactionParser.isEmailPackage(pkg) -> TransactionParser.looksLikeExpenseAlert(combined)
-            else -> TransactionParser.looksLikeExpenseAlert(combined)
+            else -> false
         }
         if (!shouldInspect) return
 

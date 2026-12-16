@@ -54,15 +54,41 @@ object TransactionParser {
         "com.csam.icici.bank.imobile" to "ICICI iMobile",
         "com.sbi.lotusintouch" to "SBI YONO",
         "com.sbi.SBIFreedomPlus" to "SBI YONO Lite",
+        "com.sbi.upi" to "BHIM SBI Pay",
+        "com.hdfc.hdfcbank" to "HDFC Bank",
         "com.axis.mobile" to "Axis Mobile",
         "com.msf.kbank.mobile" to "Kotak Bank",
         "com.kotak811mobilebankingapp.instabanking" to "Kotak811",
+        "com.kotak.bank" to "Kotak Bank",
         "com.bob.ubanking" to "Bank of Baroda",
+        "com.Version1" to "Bank of Baroda",
         "com.infrasoft.uboi" to "Union Bank",
         "com.canarabank.mobility" to "Canara Bank",
         "com.fss.pnbpsp" to "PNB UPI",
         "com.idfcfirstbank.optimus" to "IDFC First",
-        "com.federalbank.fedmobile" to "Federal Bank"
+        "com.federalbank.fedmobile" to "Federal Bank",
+        "com.indusind.mobile" to "IndusInd Bank",
+        "com.fss.indus" to "IndusInd Bank",
+        "in.co.yesbank.yesmobile" to "Yes Bank",
+        "com.dbs.in.digibank" to "DBS Bank",
+        "com.aubank.au0101" to "AU Bank",
+        "com.jio.myjio" to "JioPay"
+    )
+
+    val SMS_NOTIFICATION_PACKAGES: Set<String> = setOf(
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "com.android.mms",
+        "com.miui.sms",
+        "com.oneplus.mms",
+        "com.coloros.mms",
+        "com.oplus.mms",
+        "com.vivo.message",
+        "com.sonyericsson.conversations",
+        "com.microsoft.android.smsorganizer",
+        "com.truecaller",
+        "com.textra",
+        "org.fossify.messages"
     )
 
     val KNOWN_UPI_APP_NAMES: Set<String> = setOf(
@@ -88,6 +114,9 @@ object TransactionParser {
         "Promo/Reminder" to Regex("(?i)\\b(pre-approved|apply now|flat \\d+% off|offer valid|unsubscribe)\\b"),
         "Chat / media" to Regex(
             "(?i)(?:\\b(?:sent|received|forwarded|deleted)\\s+(?:a|an|\\d+)\\s+(?:photo|photos|image|images|pic|pics|picture|pictures|video|videos|gif|gifs|sticker|stickers|file|files|doc|docs|document|documents|voice(?:\\s+message|\\s+note)?|audio|message|messages|contact|contacts|location|reel|reels|status)\\b|\\b(?:missed\\s+(?:voice|video)\\s+call|new\\s+messages?|this\\s+message\\s+was\\s+deleted|waiting\\s+for\\s+this\\s+message)\\b)"
+        ),
+        "News / social post" to Regex(
+            "(?i)\\b(?:suggested\\s+post|based\\s+on\\s+your\\s+activity|linkedin|revenue|profitability|startups?|investors?|market\\s+expansion|in\\s+fy\\d{2}|guide\\s+to\\s+creating|liked\\s+your\\s+post|commented\\s+on|reposted)\\b"
         )
     )
 
@@ -109,9 +138,9 @@ object TransactionParser {
     )
 
     private val AMOUNT_REGEX_LIST = listOf(
-        Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
+        Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*(?:crore|lakh|lac|million|billion|trillion)\\b)"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*(?:crore|lakh|lac|million|billion|trillion)\\b)"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:crore|lakh|lac|million|billion|trillion|photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?)\\b)")
     )
 
     private val UPI_ID_REGEX = Regex(
@@ -139,6 +168,10 @@ object TransactionParser {
 
     fun isSupportedPaymentPackage(packageName: String): Boolean {
         return packageName in SUPPORTED_PAYMENT_PACKAGES
+    }
+
+    fun isSmsPackage(packageName: String): Boolean {
+        return packageName in SMS_NOTIFICATION_PACKAGES
     }
 
     fun isEmailPackage(packageName: String): Boolean {

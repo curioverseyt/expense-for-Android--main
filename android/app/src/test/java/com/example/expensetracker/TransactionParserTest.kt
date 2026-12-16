@@ -223,4 +223,19 @@ class TransactionParserTest {
         assertEquals("634845635973", parsed2.utr)
         assertEquals("UPI", parsed2.paymentMethod)
     }
+
+    @Test
+    fun ignoresLinkedinAndFinancialNewsPosts() {
+        val linkedinPost = "S Gagan Yadav Suggested post based on your activity: In FY20, Paytm lost ₹2,942 crore. Fast forward to FY26 & the company is generating ₹2,942 crore in revenue every 9.5 months, with total revenue of ₹8,437 crore. Startups have spent years investing heavily toward profitability. LinkedIn | LinkedIn Guide to Creating"
+        assertFalse(TransactionParser.looksLikeExpenseAlert(linkedinPost))
+        val parsed = TransactionParser.parseDetailed(
+            title = "LinkedIn",
+            text = linkedinPost,
+            packageName = "com.linkedin.android"
+        )
+        assertNull(parsed.expense)
+        assertFalse(TransactionParser.isSupportedPaymentPackage("com.linkedin.android"))
+        assertFalse(TransactionParser.isSmsPackage("com.linkedin.android"))
+        assertTrue(TransactionParser.isSmsPackage("com.google.android.apps.messaging"))
+    }
 }
