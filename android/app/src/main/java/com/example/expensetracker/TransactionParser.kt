@@ -97,11 +97,11 @@ object TransactionParser {
     )
 
     private val STRONG_OUTGOING_DEBIT = Regex(
-        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via|to)|deducted\\s+(?:from|for|by|with)|debit\\s+of\\s+(?:₹|rs\\.?|inr)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|deducted|spent|sent|transferred)\\b"
+        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via|to)|deducted\\s+(?:from|for|by|with)|debit\\s+of\\s+(?:₹|rs\\.?|inr)|dr\\.?\\s+(?:from|by|for|to)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|deducted|spent|sent|transferred|dr)\\b"
     )
 
     private val EXPENSE_KEYWORDS = Regex(
-        "(?i)\\b(debited|debit of|debit txn|deducted|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|amt sent|amt dr|dr\\.?\\s*(?:by|for|rs|inr|₹)|money sent|you paid|you sent|you spent|money transfer of)\\b"
+        "(?i)\\b(debited|debit of|debit txn|deducted|paid|payment of|payment to|spent|purchase|sent|transferred|trf|withdrawn|w/d|wdl|amt sent|amt dr|dr\\.?\\s*(?:from|by|for|to|of|:|rs|inr|₹)|money sent|you paid|you sent|you spent|money transfer of)\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:has\\s+been\\s+)?dr\\b"
     )
 
     private val PAYMENT_APP_SUCCESS_FALLBACK = Regex(
@@ -110,13 +110,15 @@ object TransactionParser {
 
     private val AMOUNT_REGEX_LIST = listOf(
         Regex("(?i)(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
-        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|sent|transferred)\\s*(?:₹|INR|Rs\\.?)\\s*([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])"),
+        Regex("(?i)(?:debited(?:\\s+by|\\s+for|\\s+with|\\s+of)?|deducted(?:\\s+by|\\s+for|\\s+with)?|debit\\s+of|dr\\.?\\s*(?:by|for|of|:)|paid|payment\\s+of|spent|transferred)\\s+([0-9]{1,3}(?:,[0-9]{2,3})+(?:\\.[0-9]{1,2})?|[0-9]+(?:\\.[0-9]{1,2})?)(?![0-9])(?!\\s*[-/]\\s*\\d)(?!\\s*(?:photos?|images?|pics?|videos?|gifs?|stickers?|files?|docs?|documents?|messages?|msgs?|times?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|km|%|items?))")
     )
 
     private val UPI_ID_REGEX = Regex(
-        "(?i)\\b([a-z0-9._-]{2,}@(?:ok[a-z]+|ybl|ibl|axl|paytm|pt[a-z]+|icici|hdfcbank|sbi|axisbank|kotak|apl|rapl|yapl|goaxb|kiwiyesbank|kiwi|jupiteraxis|fampay|slice|naviaxis|superyes|supermoney|yescred|cred|yespop|tapicici|fkaxis|upi|barodampay|cnrb|indus|federal|aubank|yesbank|hsbc|wa[a-z]+|freecharge|ikwik|airtel|jio|postbank|idfcbank|citi|dbs))\\b"
+        "(?i)\\b([a-z0-9._-]{2,}@(?:ok[a-z]+|ybl|ibl|axl|paytm|pt[a-z]+|icici|hdfcbank|sbi|axisbank|kotak|apl|rapl|yapl|goaxb|kiwiyesbank|kiwi|jupiteraxis|fampay|slice|naviaxis|superyes|supermoney|yescred|cred|yespop|tapicici|fkaxis|upi|barodampay|bankofbaroda|cnrb|indus|federal|aubank|yesbank|hsbc|wa[a-z]+|freecharge|ikwik|airtel|jio|postbank|idfcbank|citi|dbs|boi|pnb|uco|mahb|cbin|tmb|kvb|sib|ippb|pinelabs|razorpay|cashfree|juspay))\\b"
     )
+
+    private val TO_VPA_REGEX = Regex("(?i)\\b(?:cr\\.?\\s+to|to\\s+vpa|to)\\s+([a-z0-9._-]{2,}@[a-z0-9]{2,20})\\b")
 
     private val VPA_EXPLICIT_REGEX = Regex("(?i)\\bvpa\\s+([a-z0-9._-]{2,}@[a-z0-9]+)\\b")
 
@@ -262,7 +264,9 @@ object TransactionParser {
     private fun extractUpiId(text: String): String {
         val explicit = VPA_EXPLICIT_REGEX.find(text)?.groupValues?.get(1)
         if (!explicit.isNullOrBlank()) return explicit.lowercase(Locale.ROOT)
-        return UPI_ID_REGEX.find(text)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
+        val known = UPI_ID_REGEX.find(text)?.groupValues?.get(1)
+        if (!known.isNullOrBlank()) return known.lowercase(Locale.ROOT)
+        return TO_VPA_REGEX.find(text)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
     }
 
     private fun extractCardLast4(text: String): String {
@@ -298,7 +302,7 @@ object TransactionParser {
             Regex("\\bhsbc\\b").containsMatchIn(lower) -> "HSBC"
             "standard chartered" in lower || Regex("\\bscb\\b").containsMatchIn(lower) -> "Standard Chartered"
             Regex("\\bciti(?:bank)?\\b").containsMatchIn(lower) -> "Citibank"
-            "bank of baroda" in lower || Regex("\\bbob\\b").containsMatchIn(lower) -> "Bank of Baroda"
+            "bank of baroda" in lower || Regex("\\bbob\\b").containsMatchIn(lower) || "bobsms" in lower || "bobcard" in lower || "bobupi" in lower -> "Bank of Baroda"
             "canara" in lower -> "Canara Bank"
             Regex("\\bpnb\\b").containsMatchIn(lower) || "punjab national" in lower -> "PNB"
             "union bank" in lower || Regex("\\bubin\\b").containsMatchIn(lower) -> "Union Bank"
@@ -424,6 +428,7 @@ object TransactionParser {
             Regex("(?i)(?:paid|sent|transferred|trf|spent|payment\\s+of)\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|towards)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful|successful|earn|win)|\\s*[.;,!\\n|·•]|$)"),
             // Amount-before-verb: "₹250 paid to Swiggy via PhonePe"
             Regex("(?i)(?:₹|rs\\.?|inr)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|spent|sent|transferred)\\s+(?:to|at|towards|for)\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|with|a/c|acct|is\\s+successful|successful|earn|win)|\\s*[.;,!\\n|·•]|$)"),
+            Regex("(?i)\\bcr\\.?\\s+to\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|avl|bal)|\\s*[;,!\\n|·•]|\\.(?:\\s|$)|$)"),
             Regex("(?i)(?:trf\\s+to|transfer\\s+to|merchant[:\\s]+|paid\\s+at|spent\\s+at|towards|to\\s+vpa)\\s*([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|refno|upi|txn|credited|avl|bal|using|a/c|acct|dated|earn|win)|\\s*[.;,!\\n|·•]|$)"),
             Regex("(?i);\\s*([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,35})\\s+credited\\b"),
             Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct|earn|win)|\\s*[.;,!\\n|·•]|$)")

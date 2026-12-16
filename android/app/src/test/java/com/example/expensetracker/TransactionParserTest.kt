@@ -187,4 +187,40 @@ class TransactionParserTest {
         )
         assertNull(otpOnly.expense)
     }
+
+    @Test
+    fun parsesBankOfBarodaShortFormDrCrSms() {
+        val bob1 = """
+            Rs.280.00 Dr. from A/C XXXXXX7448
+            and Cr. to paytm.s1veyq8@pty.
+            Ref:479366440295.
+            AvlBal:Rs2559.62(2026:12:15 01:21:47).
+            Not you? Call 18005700/5000-BOB
+        """.trimIndent()
+        assertTrue(TransactionParser.looksLikeExpenseAlert(bob1))
+        val parsed1 = TransactionParser.parse(text = bob1, sender = "JX-BOBSMS-S")
+        assertNotNull(parsed1)
+        assertEquals(280.0, parsed1!!.amount, 0.01)
+        assertEquals("paytm.s1veyq8@pty", parsed1.upiId)
+        assertEquals("paytm.s1veyq8@pty", parsed1.merchant)
+        assertEquals("479366440295", parsed1.utr)
+        assertEquals("UPI", parsed1.paymentMethod)
+
+        val bob2 = """
+            Rs.29.00 Dr. from A/C XXXXXX7448
+            and Cr. to
+            gpay-12209478166@okbizaxis.
+            Ref:634845635973.
+            AvlBal:Rs2250.62(2026:12:16
+            03:01:30). Not you? Call
+            18005700/5000-BOB
+        """.trimIndent()
+        val parsed2 = TransactionParser.parse(text = bob2, sender = "JX-BOBSMS-S")
+        assertNotNull(parsed2)
+        assertEquals(29.0, parsed2!!.amount, 0.01)
+        assertEquals("gpay-12209478166@okbizaxis", parsed2.upiId)
+        assertEquals("gpay-12209478166@okbizaxis", parsed2.merchant)
+        assertEquals("634845635973", parsed2.utr)
+        assertEquals("UPI", parsed2.paymentMethod)
+    }
 }
