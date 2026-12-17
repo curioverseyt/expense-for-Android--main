@@ -129,7 +129,7 @@ object TransactionParser {
     )
 
     private val STRONG_OUTGOING_DEBIT = Regex(
-        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via|to)|deducted\\s+(?:from|for|by|with)|debit\\s+of\\s+(?:₹|rs\\.?|inr)|dr\\.?\\s+(?:from|by|for|to)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|payment\\s+of\\s+(?:₹|rs\\.?|inr)?\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:to|at|for|towards|successful|is\\s+successful)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|deducted|spent|sent|transferred|dr)\\b"
+        "(?i)\\b(?:has\\s+been\\s+debited|is\\s+debited|balance\\s+is\\s+debited|wallet\\s+(?:is|has\\s+been)\\s+debited|debited\\s+(?:from|for|by|with|via|to)|deducted\\s+(?:from|for|by|with)|debit\\s+of\\s+(?:₹|rs\\.?|inr)|dr\\.?\\s+(?:from|by|for|to)|you\\s+paid|you\\s+sent|you\\s+spent|amt\\s+sent|spent\\s+(?:on|at|via|using)|paid\\s+(?:₹|rs\\.?|inr)|paid\\s+using|sent\\s+(?:₹|rs\\.?|inr)|money\\s+transfer\\s+of\\s+(?:₹|rs\\.?|inr))\\b|(?i)(?:₹|INR|Rs\\.?)\\s*[0-9,]+(?:\\.[0-9]{1,2})?\\s+(?:paid|debited|deducted|spent|sent|transferred|dr)\\b"
     )
 
     private val EXPENSE_KEYWORDS = Regex(
@@ -215,19 +215,20 @@ object TransactionParser {
             }
         }
 
+        val isKnownPaymentApp = isSupportedPaymentPackage(packageName) &&
+            packageName != "com.whatsapp" &&
+            packageName != "com.whatsapp.w4b"
+
         val hasStrongDebit = STRONG_OUTGOING_DEBIT.containsMatchIn(combined)
         for ((label, regex) in INCOMING_OR_REWARD_PATTERNS) {
             if (regex.containsMatchIn(combined)) {
-                // Only override if it's an explicit outgoing debit that happens to mention a secondary promo/credit
-                if (!hasStrongDebit || label == "Incoming credit") {
+                // Only override reward text if it's an explicit outgoing debit or comes from a dedicated payment app
+                if (label == "Incoming credit" || (!hasStrongDebit && !isKnownPaymentApp)) {
                     return ParseAttemptResult(ignoreReason = "Ignored ($label)")
                 }
             }
         }
 
-        val isKnownPaymentApp = isSupportedPaymentPackage(packageName) &&
-            packageName != "com.whatsapp" &&
-            packageName != "com.whatsapp.w4b"
         if (!EXPENSE_KEYWORDS.containsMatchIn(combined) &&
             !(isKnownPaymentApp && PAYMENT_APP_SUCCESS_FALLBACK.containsMatchIn(combined))
         ) {
