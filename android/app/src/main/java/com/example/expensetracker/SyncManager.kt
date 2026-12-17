@@ -93,6 +93,7 @@ object SyncManager {
         var pulled = 0
 
         try {
+            scrubRemotePrivacyOnce(context, baseUrl, anonKey, token)
             while (true) {
                 val pending = db.getPendingSyncRecords()
                 if (pending.isEmpty()) break
@@ -149,9 +150,10 @@ object SyncManager {
             put("occurred_at", record.occurredAtIso)
             put("fingerprint", record.fingerprint)
             put("status", record.status)
-            if (record.rawText.isNotBlank()) put("raw_text", record.rawText.take(1000))
+            // Never upload raw SMS/notification messages (card digits, account numbers, balances) to cloud
+            put("raw_text", JSONObject.NULL)
             if (includeExtendedCols) {
-                put("app_name", record.appName)
+                put("app_name", PrivacyRedactor.stripCardSuffix(record.appName))
                 put("upi_id", record.upiId)
                 put("payment_method", record.paymentMethod)
                 put("trashed", record.trashed)
@@ -187,6 +189,35 @@ object SyncManager {
 
         Log.w("SyncManager", "Upsert failed ($code): $errorBody")
         return false
+    }
+
+    private fun scrubRemotePrivacyOnce(
+        context: Context,
+        baseUrl: String,
+        anonKey: String,
+        token: String
+    ) {
+        val prefs = context.getSharedPreferences("expense", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("cloud_privacy_scrub_v4", false)) return
+        try {
+            val conn = (URL("$baseUrl/rest/v1/transactions?raw_text=not.is.null").openConnection() as HttpURLConnection).apply {
+                requestMethod = "PATCH"
+                doOutput = true
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("apikey", anonKey)
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Prefer", "return=minimal")
+            }
+            conn.outputStream.use { it.write("{\"raw_text\":null}".toByteArray()) }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code in 200..299) {
+                prefs.edit().putBoolean("cloud_privacy_scrub_v4", true).apply()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun deleteRemote(
@@ -250,14 +281,14 @@ object SyncManager {
                 upiId = o.safeString("upi_id"),
                 category = o.safeString("category", "Other"),
                 source = o.safeString("source", "manual"),
-                appName = o.safeString("app_name"),
+                appName = PrivacyRedactor.stripCardSuffix(o.safeString("app_name")),
                 paymentMethod = o.safeString("payment_method", "UPI"),
                 note = o.safeString("note"),
                 occurredAtMs = ms,
                 occurredAtIso = iso,
                 fingerprint = o.safeString("fingerprint", o.getString("id")),
                 status = o.safeString("status", "confirmed"),
-                rawText = o.safeString("raw_text"),
+                rawText = PrivacyRedactor.redact(o.safeString("raw_text")).take(600),
                 synced = true,
                 deleted = false,
                 trashed = o.optBoolean("trashed", false),

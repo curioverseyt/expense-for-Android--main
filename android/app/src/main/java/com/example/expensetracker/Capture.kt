@@ -79,7 +79,7 @@ object Capture {
         occurredAtMs: Long = System.currentTimeMillis()
     ): CaptureOutcome {
         val db = ExpenseDatabase.get(context)
-        val preview = listOf(title, text, bigText).filter { it.isNotBlank() }.joinToString(" ").trim()
+        val preview = PrivacyRedactor.redact(listOf(title, text, bigText).filter { it.isNotBlank() }.joinToString(" ").trim()).take(400)
         val origin = TransactionParser.SUPPORTED_PAYMENT_PACKAGES[packageName]
             ?: sender.ifBlank { packageName.ifBlank { source } }
 

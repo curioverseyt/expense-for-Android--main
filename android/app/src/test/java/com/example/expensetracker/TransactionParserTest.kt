@@ -326,4 +326,29 @@ class TransactionParserTest {
             )
         )
     }
+
+    @Test
+    fun redactsSensitiveCardAccountBalanceAndPhoneDetails() {
+        val bob = TransactionParser.parse(
+            text = "Rs.280.00 Dr. from A/C XXXXXX7448 and Cr. to paytm.s1veyq8@pty. Ref:479366440295. AvlBal:Rs2559.62(2026:12:15 01:21:47). Not you? Call 18005700/5000-BOB",
+            sender = "JX-BOBSMS-S"
+        )!!
+        assertFalse(bob.rawText.contains("7448"))
+        assertFalse(bob.rawText.contains("2559.62"))
+        assertFalse(bob.rawText.contains("479366440295"))
+        assertFalse(bob.rawText.contains("18005700"))
+
+        val card = TransactionParser.parse(
+            text = "Transaction Successful! INR 824.82 spent on your IDFC FIRST Bank Credit Card ending XX9758 at Airtel Postpaid Fetch. Avl Limit: Rs 45000.00",
+            sender = "CP-IDFCFB-S"
+        )!!
+        assertEquals("IDFC First", card.appName)
+        assertEquals("Credit Card", card.paymentMethod)
+        assertFalse(card.appName.contains("9758"))
+        assertFalse(card.rawText.contains("9758"))
+        assertFalse(card.rawText.contains("45000"))
+
+        assertEquals("Yes Bank", PrivacyRedactor.stripCardSuffix("Yes Bank ••4521"))
+        assertTrue(PrivacyRedactor.hashUtr("765150003466").startsWith("h:"))
+    }
 }

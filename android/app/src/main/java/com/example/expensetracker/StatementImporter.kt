@@ -53,7 +53,7 @@ object StatementImporter {
                     appName = detectAppHint(line),
                     paymentMethod = if ("upi lite" in line.lowercase(Locale.ROOT)) "UPI Lite" else "UPI",
                     occurredAtMs = System.currentTimeMillis(),
-                    rawText = line.take(500)
+                    rawText = PrivacyRedactor.redact(line).take(500)
                 )
                 val cls = CategoryClassifier.classify(merchant, "", line, rules)
                 val fp = sha256("stmt_csv|$amt|${merchant.lowercase(Locale.ROOT)}|${line.lowercase(Locale.ROOT)}")

@@ -1633,9 +1633,9 @@ private fun StorageTab(
                     Text("Is My Data Private?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
                     Text(
                         if (userEmail.isNotBlank())
-                            "Yes — signed in as $userEmail. If you share this app with a friend, they create their own login and only see their own spending, never yours."
+                            "Yes — signed in as $userEmail. If someone else installs this app and signs up with their own email, they never see your expenses. Card digits, account numbers, bank balances, and raw SMS texts are masked on your phone and never uploaded to the cloud."
                         else
-                            "Yes — each person creates their own account and only sees their own expenses. Nobody else can view your spending.",
+                            "Yes — each person has a private account. Card digits, account numbers, bank balances, and raw SMS texts are masked on your phone and are never uploaded to the cloud.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                     )

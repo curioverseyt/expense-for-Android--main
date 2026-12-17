@@ -245,13 +245,7 @@ object TransactionParser {
         val upiId = extractUpiId(combined)
         val utr = extractUtr(combined)
         val paymentMethod = detectPaymentMethod(combined, upiId, packageName)
-        val cardLast4 = if (paymentMethod.contains("Card", ignoreCase = true)) extractCardLast4(combined) else ""
-        val baseAppName = detectAppName(packageName, sender, combined, upiId, paymentMethod)
-        val appName = if (cardLast4.isNotBlank() && !baseAppName.contains(cardLast4)) {
-            "$baseAppName ••$cardLast4"
-        } else {
-            baseAppName
-        }
+        val appName = detectAppName(packageName, sender, combined, upiId, paymentMethod)
         val merchant = extractMerchant(title, combined, upiId, appName)
 
         return ParseAttemptResult(
@@ -263,7 +257,7 @@ object TransactionParser {
                 appName = appName,
                 paymentMethod = paymentMethod,
                 occurredAtMs = occurredAtMs,
-                rawText = combined.take(1000)
+                rawText = PrivacyRedactor.redact(combined).take(600)
             )
         )
     }
@@ -300,18 +294,6 @@ object TransactionParser {
         val known = UPI_ID_REGEX.find(text)?.groupValues?.get(1)
         if (!known.isNullOrBlank()) return known.lowercase(Locale.ROOT)
         return TO_VPA_REGEX.find(text)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
-    }
-
-    private fun extractCardLast4(text: String): String {
-        val patterns = listOf(
-            Regex("(?i)(?:credit\\s*card|debit\\s*card|card|cc|dc)\\s*(?:no\\.?|ending(?:\\s+with)?|#|xx|x|\\*|•)?\\s*[x*•-]*(\\d{4})\\b"),
-            Regex("(?i)(?:ending(?:\\s+with)?|xx|x|\\*|•{2,})(\\d{4})\\b")
-        )
-        for (p in patterns) {
-            val m = p.find(text)?.groupValues?.get(1)
-            if (!m.isNullOrBlank()) return m
-        }
-        return ""
     }
 
     private fun detectBankIssuer(text: String): String? {

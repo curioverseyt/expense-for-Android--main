@@ -1332,7 +1332,10 @@ export default function Home() {
                       <p className="mutedText">
                         Signed in as <strong>{session.user.email}</strong> — if
                         a friend installs the app and makes their own login,
-                        they only see their own expenses, never yours.
+                        they only see their own expenses, never yours. Raw SMS
+                        messages, card digits, account numbers, and bank
+                        balances stay masked on your phone and are not stored in
+                        cloud sync.
                       </p>
                     </div>
                     <div className="privacyItem">

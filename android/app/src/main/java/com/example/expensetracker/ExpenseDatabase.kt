@@ -74,7 +74,7 @@ object ExpenseEvents {
 }
 
 class ExpenseDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "expenses.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -150,6 +150,43 @@ class ExpenseDatabase private constructor(context: Context) :
             db.execSQL("ALTER TABLE transactions ADD COLUMN trashed INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE transactions ADD COLUMN trashed_at_ms INTEGER NOT NULL DEFAULT 0")
         }
+        if (oldVersion < 4) {
+            scrubLegacySensitiveDataLocked(db)
+        }
+    }
+
+    private fun scrubLegacySensitiveDataLocked(db: SQLiteDatabase) {
+        val updates = mutableListOf<Triple<String, ContentValues, Boolean>>()
+        db.rawQuery("SELECT id, app_name, raw_text, utr FROM transactions", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val cleanApp = PrivacyRedactor.stripCardSuffix(c.getString(1).orEmpty())
+                val cleanRaw = PrivacyRedactor.redact(c.getString(2).orEmpty()).take(600)
+                val cleanUtr = PrivacyRedactor.hashUtr(c.getString(3).orEmpty())
+                val appChanged = cleanApp != c.getString(1).orEmpty()
+                val cv = ContentValues().apply {
+                    put("app_name", cleanApp)
+                    put("raw_text", cleanRaw)
+                    put("utr", cleanUtr)
+                    if (appChanged) put("synced", 0)
+                }
+                updates.add(Triple(id, cv, appChanged))
+            }
+        }
+        for ((id, cv, _) in updates) {
+            db.update("transactions", cv, "id = ?", arrayOf(id))
+        }
+
+        val logUpdates = mutableListOf<Pair<Long, String>>()
+        db.rawQuery("SELECT id, preview FROM capture_logs", null).use { c ->
+            while (c.moveToNext()) {
+                logUpdates.add(c.getLong(0) to PrivacyRedactor.redact(c.getString(1).orEmpty()).take(220))
+            }
+        }
+        for ((logId, cleanPreview) in logUpdates) {
+            val cv = ContentValues().apply { put("preview", cleanPreview) }
+            db.update("capture_logs", cv, "id = ?", arrayOf(logId.toString()))
+        }
     }
 
     @Synchronized
@@ -161,13 +198,17 @@ class ExpenseDatabase private constructor(context: Context) :
     ): CaptureSaveResult {
         val db = writableDatabase
 
+        val hashedUtr = PrivacyRedactor.hashUtr(parsed.utr)
+        val safeRawText = PrivacyRedactor.redact(parsed.rawText).take(600)
+        val safeAppName = PrivacyRedactor.stripCardSuffix(parsed.appName)
+
         // 1. Exact fingerprint check
         db.rawQuery("SELECT id FROM transactions WHERE fingerprint = ? LIMIT 1", arrayOf(fingerprint)).use { c ->
             if (c.moveToFirst()) return CaptureSaveResult.Duplicate
         }
 
         // 2. UTR / UPI Reference deduplication
-        if (parsed.utr.isNotBlank()) {
+        if (hashedUtr.isNotBlank()) {
             db.rawQuery(
                 """
                 SELECT id, merchant, upi_id, category, app_name, status, utr, payment_method
@@ -175,7 +216,7 @@ class ExpenseDatabase private constructor(context: Context) :
                 WHERE deleted = 0 AND trashed = 0 AND utr = ?
                 LIMIT 1
                 """.trimIndent(),
-                arrayOf(parsed.utr)
+                arrayOf(hashedUtr)
             ).use { c ->
                 if (c.moveToFirst()) {
                     return mergeIntoExisting(
@@ -188,7 +229,7 @@ class ExpenseDatabase private constructor(context: Context) :
                         existingStatus = c.getString(5),
                         existingUtr = c.getString(6),
                         existingMethod = c.getString(7),
-                        parsed = parsed,
+                        parsed = parsed.copy(utr = hashedUtr, appName = safeAppName, rawText = safeRawText),
                         classification = classification
                     )
                 }
@@ -225,10 +266,10 @@ class ExpenseDatabase private constructor(context: Context) :
                         existingRawText = existingRawText,
                         incomingAmount = parsed.amount,
                         incomingMerchant = parsed.merchant,
-                        incomingUtr = parsed.utr,
+                        incomingUtr = hashedUtr,
                         incomingSource = source,
                         incomingOccurredAtMs = parsed.occurredAtMs,
-                        incomingRawText = parsed.rawText
+                        incomingRawText = safeRawText
                     )
                 ) {
                     return mergeIntoExisting(
@@ -241,7 +282,7 @@ class ExpenseDatabase private constructor(context: Context) :
                         existingApp = c.getString(5),
                         existingStatus = c.getString(6),
                         existingMethod = c.getString(8),
-                        parsed = parsed,
+                        parsed = parsed.copy(utr = hashedUtr, appName = safeAppName, rawText = safeRawText),
                         classification = classification
                     )
                 }
@@ -257,17 +298,17 @@ class ExpenseDatabase private constructor(context: Context) :
             put("currency", "INR")
             put("merchant", parsed.merchant)
             put("upi_id", parsed.upiId)
-            put("utr", parsed.utr)
+            put("utr", hashedUtr)
             put("category", classification.category)
             put("source", source)
-            put("app_name", parsed.appName)
+            put("app_name", safeAppName)
             put("payment_method", parsed.paymentMethod)
             put("note", classification.reason)
             put("occurred_at_ms", parsed.occurredAtMs)
             put("occurred_at_iso", iso)
             put("fingerprint", fingerprint)
             put("status", classification.status)
-            put("raw_text", parsed.rawText)
+            put("raw_text", safeRawText)
             put("synced", 0)
             put("deleted", 0)
             put("trashed", 0)
@@ -682,11 +723,12 @@ class ExpenseDatabase private constructor(context: Context) :
     @Synchronized
     fun logCaptureAttempt(source: String, origin: String, outcome: String, preview: String) {
         val db = writableDatabase
+        val safePreview = PrivacyRedactor.redact(preview).take(220)
         val cv = ContentValues().apply {
             put("source", source)
             put("origin", origin.take(40))
             put("outcome", outcome.take(60))
-            put("preview", preview.take(220))
+            put("preview", safePreview)
             put("created_at_ms", System.currentTimeMillis())
         }
         db.insert("capture_logs", null, cv)
@@ -780,7 +822,7 @@ class ExpenseDatabase private constructor(context: Context) :
                         put("occurred_at_iso", r.occurredAtIso)
                         put("fingerprint", r.fingerprint)
                         put("status", r.status)
-                        put("raw_text", r.rawText)
+                        put("raw_text", PrivacyRedactor.redact(r.rawText))
                         put("trashed", r.trashed)
                         put("trashed_at_ms", r.trashedAtMs)
                     }
