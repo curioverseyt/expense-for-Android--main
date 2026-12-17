@@ -195,12 +195,12 @@ class ExpenseDatabase private constructor(context: Context) :
             }
         }
 
-        // 3. Cross-source deduplication (e.g. GPay notification + Bank SMS within 3 minutes for the same amount)
-        val windowStart = parsed.occurredAtMs - 180_000L
-        val windowEnd = parsed.occurredAtMs + 180_000L
+        // 3. Cross-source, content-prefix (24h), and delayed Autopay/bill-settlement deduplication
+        val windowStart = parsed.occurredAtMs - 86_400_000L
+        val windowEnd = parsed.occurredAtMs + 86_400_000L
         db.rawQuery(
             """
-            SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method, source, occurred_at_ms
+            SELECT id, amount, merchant, upi_id, category, app_name, status, utr, payment_method, source, occurred_at_ms, raw_text
             FROM transactions
             WHERE deleted = 0 AND trashed = 0
               AND source IN ('notification', 'sms', 'bank_alert')
@@ -211,24 +211,35 @@ class ExpenseDatabase private constructor(context: Context) :
         ).use { c ->
             while (c.moveToNext()) {
                 val existingAmount = c.getDouble(1)
-                if (abs(existingAmount - parsed.amount) >= 0.01) continue
+                val existingMerchant = c.getString(2)
                 val existingUtr = c.getString(7)
-                // Different non-blank UTRs are definitely two distinct transactions even for the same amount
-                if (existingUtr.isNotBlank() && parsed.utr.isNotBlank() && existingUtr != parsed.utr) continue
                 val existingSource = c.getString(9)
                 val existingTime = c.getLong(10)
-                val isDifferentChannel = (existingSource == "notification") != (source == "notification")
-                val isNearSimultaneous = abs(parsed.occurredAtMs - existingTime) <= 15_000L
-                if (isDifferentChannel || isNearSimultaneous) {
+                val existingRawText = c.getString(11)
+                if (DuplicateMatcher.shouldMergeSameAmount(
+                        existingAmount = existingAmount,
+                        existingMerchant = existingMerchant,
+                        existingUtr = existingUtr,
+                        existingSource = existingSource,
+                        existingOccurredAtMs = existingTime,
+                        existingRawText = existingRawText,
+                        incomingAmount = parsed.amount,
+                        incomingMerchant = parsed.merchant,
+                        incomingUtr = parsed.utr,
+                        incomingSource = source,
+                        incomingOccurredAtMs = parsed.occurredAtMs,
+                        incomingRawText = parsed.rawText
+                    )
+                ) {
                     return mergeIntoExisting(
                         db = db,
                         existingId = c.getString(0),
-                        existingMerchant = c.getString(2),
+                        existingMerchant = existingMerchant,
+                        existingUtr = existingUtr,
                         existingUpi = c.getString(3),
                         existingCategory = c.getString(4),
                         existingApp = c.getString(5),
                         existingStatus = c.getString(6),
-                        existingUtr = existingUtr,
                         existingMethod = c.getString(8),
                         parsed = parsed,
                         classification = classification

@@ -238,4 +238,92 @@ class TransactionParserTest {
         assertFalse(TransactionParser.isSmsPackage("com.linkedin.android"))
         assertTrue(TransactionParser.isSmsPackage("com.google.android.apps.messaging"))
     }
+
+    @Test
+    fun deduplicatesIdfcCardSpendMessagingMirrorAndDelayedAutopayConfirmation() {
+        val sms1226 = "Transaction Successful! INR 824.82 spent on your IDFC FIRST Bank Credit Card ending XX9758 at Airtel Postpaid Fetch on 17 Dec 2026"
+        val notif1226 = "CP-IDFCFB-S Transaction Successful! INR 824.82 spent on your IDFC FIRST Bank Credit Card ending XX9758 at Airtel Postpaid Fe"
+        val sms1236 = "Dear Customer, your bill payment to Airtel Postpaid Fetch and Pay through Autopay is successful for Rs 824.82. Your transaction ID 123456789012"
+        val notif1236 = "AX-IDFCFB-S Dear Customer, your bill payment to Airtel Postpaid Fetch and Pay through Autopay is successful for Rs 824.82. Your"
+
+        val pSms1226 = TransactionParser.parse(text = sms1226, sender = "CP-IDFCFB-S")!!
+        val pNotif1226 = TransactionParser.parse(text = notif1226, packageName = "com.google.android.apps.messaging")!!
+        val pSms1236 = TransactionParser.parse(text = sms1236, sender = "AX-IDFCFB-S")!!
+        val pNotif1236 = TransactionParser.parse(text = notif1236, packageName = "com.google.android.apps.messaging")!!
+
+        val t1226 = 1_700_000_000_000L
+        val t1236 = t1226 + 600_000L // 10 minutes later
+
+        // Even if notification postTime was skewed by 10 minutes, identical SMS body content merges cleanly
+        assertTrue(
+            DuplicateMatcher.shouldMergeSameAmount(
+                existingAmount = pSms1226.amount,
+                existingMerchant = pSms1226.merchant,
+                existingUtr = pSms1226.utr,
+                existingSource = "sms",
+                existingOccurredAtMs = t1226,
+                existingRawText = pSms1226.rawText,
+                incomingAmount = pNotif1226.amount,
+                incomingMerchant = pNotif1226.merchant,
+                incomingUtr = pNotif1226.utr,
+                incomingSource = "notification",
+                incomingOccurredAtMs = t1226 + 300_000L,
+                incomingRawText = pNotif1226.rawText
+            )
+        )
+
+        // 12:36 Autopay confirmation merges into 12:26 Credit Card expense (10 min later, same Airtel Postpaid Fetch merchant)
+        assertTrue(
+            DuplicateMatcher.shouldMergeSameAmount(
+                existingAmount = pSms1226.amount,
+                existingMerchant = pSms1226.merchant,
+                existingUtr = pSms1226.utr,
+                existingSource = "sms",
+                existingOccurredAtMs = t1226,
+                existingRawText = pSms1226.rawText,
+                incomingAmount = pSms1236.amount,
+                incomingMerchant = pSms1236.merchant,
+                incomingUtr = pSms1236.utr,
+                incomingSource = "sms",
+                incomingOccurredAtMs = t1236,
+                incomingRawText = pSms1236.rawText
+            )
+        )
+
+        // And 12:36 Google Messages notification mirror of Autopay SMS also merges
+        assertTrue(
+            DuplicateMatcher.shouldMergeSameAmount(
+                existingAmount = pSms1226.amount,
+                existingMerchant = pSms1226.merchant,
+                existingUtr = pSms1226.utr,
+                existingSource = "sms",
+                existingOccurredAtMs = t1226,
+                existingRawText = pSms1226.rawText,
+                incomingAmount = pNotif1236.amount,
+                incomingMerchant = pNotif1236.merchant,
+                incomingUtr = pNotif1236.utr,
+                incomingSource = "notification",
+                incomingOccurredAtMs = t1236,
+                incomingRawText = pNotif1236.rawText
+            )
+        )
+
+        // Two distinct ₹10 payments 45 seconds apart with different UTRs must NOT merge
+        assertFalse(
+            DuplicateMatcher.shouldMergeSameAmount(
+                existingAmount = 10.0,
+                existingMerchant = "Chai Point",
+                existingUtr = "111111111111",
+                existingSource = "notification",
+                existingOccurredAtMs = t1226,
+                existingRawText = "Paid ₹10 to Chai Point via Google Pay",
+                incomingAmount = 10.0,
+                incomingMerchant = "Rahul",
+                incomingUtr = "222222222222",
+                incomingSource = "notification",
+                incomingOccurredAtMs = t1226 + 45_000L,
+                incomingRawText = "Paid ₹10 to Rahul via Google Pay"
+            )
+        )
+    }
 }

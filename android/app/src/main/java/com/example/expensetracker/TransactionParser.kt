@@ -154,7 +154,7 @@ object TransactionParser {
     private val NPCI_SLASH_UTR_REGEX = Regex("(?i)\\b(?:UPI|IMPS|NEFT)/(?:P2A|P2M|P2P|P2V|CR|DR)/([0-9]{12})(?:/|\\b)")
 
     private val UTR_REGEX = Regex(
-        "(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:erence)?\\s*(?:no\\.?|number)?(?:\\s+is)?|rrn|txn\\s*id)[:.\\s/-]*([0-9]{12})\\b"
+        "(?i)\\b(?:utr|upi\\s*ref(?:\\s*no)?|ref(?:erence)?\\s*(?:no\\.?|number)?(?:\\s+is)?|rrn|txn\\s*id|transaction\\s*(?:id|no\\.?|number|ref))[:.\\s/-]*([0-9]{12})\\b"
     )
 
     private val GENERIC_APP_TITLES = setOf(
@@ -464,7 +464,7 @@ object TransactionParser {
             Regex("(?i)\\bcr\\.?\\s+to\\s+([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|avl|bal)|\\s*[;,!\\n|·•]|\\.(?:\\s|$)|$)"),
             Regex("(?i)(?:trf\\s+to|transfer\\s+to|merchant[:\\s]+|paid\\s+at|spent\\s+at|towards|to\\s+vpa)\\s*([A-Za-z0-9][A-Za-z0-9 .&'/_@-]{1,45}?)(?=\\s+(?:via|on|from|for|ref|refno|upi|txn|credited|avl|bal|using|a/c|acct|dated|earn|win)|\\s*[.;,!\\n|·•]|$)"),
             Regex("(?i);\\s*([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,35})\\s+credited\\b"),
-            Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct|earn|win)|\\s*[.;,!\\n|·•]|$)")
+            Regex("(?i)\\b(?:to|at)\\s+([A-Za-z0-9][A-Za-z0-9 .&'_-]{1,40}?)(?=\\s+(?:via|through|on|from|for|ref|upi|txn|avl|bal|using|a/c|acct|earn|win|is\\s+successful|successful)|\\s*[.;,!\\n|·•]|$)")
         )
 
         for (regex in merchantRegexes) {
@@ -502,7 +502,7 @@ object TransactionParser {
     private fun cleanMerchantName(raw: String): String {
         return raw
             .replace(Regex("(?i)^(vpa|upi|mr\\.?|ms\\.?|m/s)\\s+"), "")
-            .replace(Regex("(?i)\\s+(via|using|upi|ref|txn).*$"), "")
+            .replace(Regex("(?i)\\s+(via|through|using|upi|ref|txn).*$"), "")
             .trim(' ', '.', ',', '-', ':', ';', '/')
             .take(42)
     }

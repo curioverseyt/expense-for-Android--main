@@ -13,13 +13,13 @@ class BankSmsReceiver : BroadcastReceiver() {
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         if (messages.isEmpty()) return
 
-        // Concatenate multi-part SMS from the same sender in one broadcast
+        // Concatenate multi-part SMS from the same sender in one broadcast; stamp with arrival time so carrier clock skew never breaks SMS+notification merging
+        val nowMs = System.currentTimeMillis()
         val grouped = linkedMapOf<String, Pair<StringBuilder, Long>>()
         for (sms in messages) {
             val body = sms.messageBody ?: continue
             val sender = sms.originatingAddress.orEmpty()
-            val ts = if (sms.timestampMillis > 0L) sms.timestampMillis else System.currentTimeMillis()
-            val entry = grouped.getOrPut(sender) { StringBuilder() to ts }
+            val entry = grouped.getOrPut(sender) { StringBuilder() to nowMs }
             entry.first.append(body)
         }
 
