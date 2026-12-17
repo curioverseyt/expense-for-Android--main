@@ -351,4 +351,42 @@ class TransactionParserTest {
         assertEquals("Yes Bank", PrivacyRedactor.stripCardSuffix("Yes Bank ••4521"))
         assertTrue(PrivacyRedactor.hashUtr("765150003466").startsWith("h:"))
     }
+
+    @Test
+    fun ignoresMerchantReceiptEmailsAndBillerSmsWithoutBankDebit() {
+        val airtelGmail = "update Here's your Airtel payment receipt! Here's your Airtel payment receipt! Dear Mohammed Jalaluddin Thank you for choosing Airtel. Paid ₹824.82 towards Airtel Postpaid, subject to the exclusive jurisdiction of Delhi courts."
+        assertFalse(TransactionParser.looksLikeExpenseAlert(airtelGmail))
+        val emailRes = TransactionParser.parseDetailed(
+            title = "Airtel",
+            text = airtelGmail,
+            packageName = "com.google.android.gm"
+        )
+        assertNull(emailRes.expense)
+
+        val airtelSms = "Dear Customer, payment of Rs. 824.82 towards Airtel Postpaid is successful."
+        val smsRes = TransactionParser.parseDetailed(
+            text = airtelSms,
+            sender = "JK-AIRTEL-S"
+        )
+        assertNull(smsRes.expense)
+
+        // Even a delayed fractional bank bill confirmation 6.5 hours later for same Airtel merchant merges
+        val t1 = 1_700_000_000_000L
+        assertTrue(
+            DuplicateMatcher.shouldMergeSameAmount(
+                existingAmount = 824.82,
+                existingMerchant = "Airtel Postpaid Fetch",
+                existingUtr = "",
+                existingSource = "sms",
+                existingOccurredAtMs = t1,
+                existingRawText = "Transaction Successful! INR 824.82 spent on IDFC Card at Airtel Postpaid Fetch",
+                incomingAmount = 824.82,
+                incomingMerchant = "Airtel Postpaid",
+                incomingUtr = "",
+                incomingSource = "sms",
+                incomingOccurredAtMs = t1 + 23_400_000L,
+                incomingRawText = "Dear Customer, your IDFC bill payment of INR 824.82 to Airtel Postpaid is successful"
+            )
+        )
+    }
 }

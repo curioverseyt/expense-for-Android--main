@@ -75,10 +75,12 @@ object DuplicateMatcher {
             if (isDifferentChannel || isNearSimultaneous) return true
         }
 
-        // 3. Delayed BBPS / Autopay confirmation SMS for the same merchant bill within 60 minutes (even if BBPS assigns a separate txn ID)
-        if (timeDiffMs <= 3_600_000L && merchantsMatch(existingMerchant, incomingMerchant)) {
+        // 3. Delayed BBPS / Autopay / fractional-amount biller settlement confirmation within 12 hours for the same merchant
+        if (timeDiffMs <= 43_200_000L && merchantsMatch(existingMerchant, incomingMerchant)) {
+            val isFractionalBill = existingAmount % 1.0 > 0.001
             if (SETTLEMENT_KEYWORDS.containsMatchIn(existingRawText) ||
-                SETTLEMENT_KEYWORDS.containsMatchIn(incomingRawText)
+                SETTLEMENT_KEYWORDS.containsMatchIn(incomingRawText) ||
+                (!hasConflictingUtr && isFractionalBill)
             ) {
                 return true
             }

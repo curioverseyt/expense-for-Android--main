@@ -449,7 +449,12 @@ class ExpenseDatabase private constructor(context: Context) :
     @Synchronized
     fun upsertRule(pattern: String, category: String, applyToPending: Boolean = true) {
         val norm = CategoryClassifier.normalizePattern(pattern)
-        if (norm.length < 2) return
+        val blockedPatterns = setOf(
+            "upi", "bank", "upi / bank", "payment", "expense", "transfer", "other",
+            "federal bank", "axis bank", "hdfc bank", "icici bank", "sbi", "idfc first",
+            "bank of baroda", "kotak bank", "yes bank", "exclusive", "airtel-s"
+        )
+        if (norm.length < 3 || norm in blockedPatterns) return
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
             put("pattern", norm)

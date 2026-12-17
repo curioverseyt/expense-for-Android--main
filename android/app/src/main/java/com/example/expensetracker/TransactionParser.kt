@@ -117,6 +117,9 @@ object TransactionParser {
         ),
         "News / social post" to Regex(
             "(?i)\\b(?:suggested\\s+post|based\\s+on\\s+your\\s+activity|linkedin|revenue|profitability|startups?|investors?|market\\s+expansion|in\\s+fy\\d{2}|guide\\s+to\\s+creating|liked\\s+your\\s+post|commented\\s+on|reposted)\\b"
+        ),
+        "Merchant receipt" to Regex(
+            "(?i)\\b(?:payment\\s+receipt|e-?receipt|receipt\\s+(?:is\\s+)?attached|thank\\s+you\\s+for\\s+(?:choosing|your\\s+payment|paying)|we\\s+(?:have|'ve)\\s+received\\s+your\\s+payment|payment\\s+(?:has\\s+been|is)\\s+received|received\\s+payment\\s+of|exclusive\\s+jurisdiction\\s+of|jurisdiction\\s+of\\s+[a-z]+\\s+courts)\\b"
         )
     )
 
@@ -245,6 +248,16 @@ object TransactionParser {
         val upiId = extractUpiId(combined)
         val utr = extractUtr(combined)
         val paymentMethod = detectPaymentMethod(combined, upiId, packageName)
+        val bankSourceText = if (sender.isNotBlank()) "$sender $combined" else combined
+        val hasAccountWord = Regex("(?i)\\b(?:a/c|acct|account)\\b").containsMatchIn(combined)
+        if (!isKnownPaymentApp &&
+            !hasStrongDebit &&
+            paymentMethod == "Bank" &&
+            !hasAccountWord &&
+            detectBankIssuer(bankSourceText) == null
+        ) {
+            return ParseAttemptResult(ignoreReason = "Ignored (Merchant receipt / non-bank alert)")
+        }
         val appName = detectAppName(packageName, sender, combined, upiId, paymentMethod)
         val merchant = extractMerchant(title, combined, upiId, appName)
 
@@ -428,7 +441,7 @@ object TransactionParser {
         // Strip bank security/helpline footers ("Not you? SMS BLOCKUPI ... to 919951860002 Axis Bank") and balance tails
         val textForMerchant = combined
             .replace(
-                Regex("(?i)\\b(?:not\\s+you\\??|if\\s+not\\s+you\\??|sms\\s+block[a-z]*|to\\s+block|call\\s+1800\\d*|toll\\s*free|avl\\s*bal(?:ance)?|bal(?:ance)?\\s*(?:is|:)?\\s*(?:₹|inr|rs\\.?)).*$"),
+                Regex("(?i)\\b(?:not\\s+you\\??|if\\s+not\\s+you\\??|sms\\s+block[a-z]*|to\\s+block|call\\s+1800\\d*|toll\\s*free|avl\\s*bal(?:ance)?|bal(?:ance)?\\s*(?:is|:)?\\s*(?:₹|inr|rs\\.?)|subject\\s+to\\b|exclusive\\s+jurisdiction\\b|thank\\s+you\\s+for\\b).*$"),
                 ""
             )
             .trim()
@@ -492,8 +505,8 @@ object TransactionParser {
     private fun isNoiseMerchant(candidate: String): Boolean {
         val lower = candidate.lowercase(Locale.ROOT)
         return lower.length < 2 ||
-            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak", "apay", "wallet", "cust id") ||
-            "blockupi" in lower || "helpline" in lower || "tollfree" in lower ||
+            lower in setOf("upi", "vpa", "bank", "account", "a/c", "acct", "card", "your", "you", "hdfc", "icici", "sbi", "axis", "kotak", "apay", "wallet", "cust id", "receipt", "court", "courts", "jurisdiction") ||
+            "blockupi" in lower || "helpline" in lower || "tollfree" in lower || "jurisdiction" in lower || "thank you" in lower ||
             Regex("^(?:xx|x|\\*)?\\d+.*").matches(lower) ||
             Regex("^(?:\\+?91|1800)\\d{6,}.*").matches(lower)
     }
